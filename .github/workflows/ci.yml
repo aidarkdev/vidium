@@ -53,6 +53,7 @@ jobs:
 
       - name: Audio remux integration test
         run: |
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           node --test scripts/tests/audio-remux.test.mjs
 
