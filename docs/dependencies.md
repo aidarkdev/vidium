@@ -11,6 +11,11 @@ The runtime dependency model is intentionally small:
 - SQLite is accessed through the Node runtime API used by this project.
 - `yt-dlp` is the pinned official Linux x64 bundled binary installed outside npm by `scripts/setup/install-dependencies.sh`. The server-side wrapper explicitly supplies the pinned Node runtime for YouTube JavaScript challenges.
 - nginx, certbot, and systemd are system-level runtime tools.
+- System `ffmpeg` is required by the worker to remux downloaded audio into
+  non-fragmented M4A with faststart, using stream copy (no quality loss).
+  Node built-ins cannot perform this container conversion. It is installed from
+  Ubuntu repositories by setup; existing hosts need it before deploying this code.
+  No npm dependency is involved.
 - `curl` is a deployment-health tool and is also used by the proxy-check service when a proxy check is configured.
 
 Reviewed version and checksum pins live in `scripts/setup/dependency-versions.sh`. Both the

@@ -20,6 +20,14 @@ deployment scripts, and this documentation together.
 
 ## Runtime And Maintenance Files
 
+The worker requires system `ffmpeg` on PATH for audio downloads. On an existing
+host, install it with `sudo apt-get install --no-install-recommends ffmpeg` before
+deploying the audio-remux code. Fresh setup installs it automatically. After
+yt-dlp finishes, the worker stream-copies audio to a temporary regular MP4 with
+faststart and atomically replaces the M4A before marking it ready. A remux failure
+fails the job for the existing retry flow and removes the temporary output.
+Existing ready files are not automatically converted.
+
 The production app directory is `/opt/vidium`. Application services run as the dedicated unprivileged `vidium` account; code and the pinned runtime remain root-owned.
 
 Files that should exist on the VPS for the application runtime and supported deployment/maintenance workflows:
@@ -242,9 +250,22 @@ transfer can otherwise recreate orphan files after deletion. Orphans are not
 served and are not automatically swept. A real deletion error preserves the row
 for retry; already-open nginx playback is not guaranteed to stop immediately.
 
-After an authorized production deploy, perform the smoke test in
-`docs/cinema-implementation-plan.md`: real MP4 playback/seeking and Range through
-nginx, guest denial, direct internal-path denial, private cache headers and delete.
+After an authorized production deploy, perform this Cinema smoke test:
+
+1. Back up the database and verify the Cinema directory owner and modes.
+2. Check login, the existing feed, and server/worker health.
+3. Create a test entry as admin; a regular user sees it waiting for a file,
+   while a guest cannot access the catalog.
+4. Transfer a small browser-compatible MP4 as `.part`; it must remain unavailable.
+5. Apply the documented permissions and rename; refresh the catalog and check real
+   playback, seeking, Range requests and response headers through nginx.
+6. Verify that `/protected_media/cinema/...` cannot be accessed directly, guests
+   receive no media bytes, authenticated playback works, and private media responses
+   use the intended cache policy.
+7. Stop any transfer, delete through the UI, and verify that the entry and both
+   filenames are gone. A repeated deletion must be safe.
+
+Mocked browser media and Node tests of `X-Accel-Redirect` do not replace these checks.
 No nginx reload is needed unless its configuration actually changes.
 
 ## Optional Maintenance Script Copy

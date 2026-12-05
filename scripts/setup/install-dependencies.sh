@@ -65,7 +65,7 @@ echo "=== Updating package index ==="
 apt update
 
 echo "=== Installing base packages ==="
-apt install -y curl
+apt install -y curl ffmpeg
 
 echo "=== Installing nginx ==="
 apt install -y nginx

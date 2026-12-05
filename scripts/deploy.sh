@@ -93,7 +93,7 @@ systemctl is-active --quiet vidium-server vidium-worker
 
 healthy=false
 for _ in {1..10}; do
-  if curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/ >/dev/null; then
+  if curl_error="$(curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/ 2>&1 >/dev/null)"; then
     healthy=true
     break
   fi
@@ -101,6 +101,7 @@ for _ in {1..10}; do
 done
 if [ "${healthy}" != "true" ]; then
   echo "ERROR: vidium HTTP smoke check failed after restart." >&2
+  printf '%s\n' "${curl_error}" >&2
   exit 1
 fi
 

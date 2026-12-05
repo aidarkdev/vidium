@@ -82,6 +82,7 @@ export default function template(state) {
 
   return `<div class="nav-controls" data-ref="root">
     ${adminControls}
+    <button class="nav-logout" type="button" data-action="reload">${htmlEscape(state.reloadLabel)}</button>
     <a href="${htmlEscape(state.langHref)}" class="nav-lang">
       ${htmlEscape(state.langLabel)}
     </a>

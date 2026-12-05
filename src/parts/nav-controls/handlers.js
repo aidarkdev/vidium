@@ -23,6 +23,7 @@ async function postJson(url, body) {
 
 export default {
   events: {
+    'click [data-action="reload"]': (part) => part.set('eventReload', part.state.eventReload + 1),
     'submit [data-action="logout"]': (part) => {
       part.set('loggingOut', true);
     },
@@ -87,6 +88,7 @@ export default {
     },
   },
   state: {
+    eventReload: () => location.reload(),
     loggingOut: (_part, value) => {
       if (!value) return;
       try {

@@ -204,7 +204,10 @@ declare module 'node:fs/promises' {
   function readFile(path: string, encoding: 'utf8'): Promise<string>;
   function readFile(path: string): Promise<Buffer>;
   function unlink(path: string): Promise<void>;
-  function stat(path: string): Promise<{ size: number; atimeMs: number; isFile(): boolean }>;
+  function stat(
+    path: string,
+  ): Promise<{ size: number; mode: number; atimeMs: number; isFile(): boolean }>;
+  function chmod(path: string, mode: number): Promise<void>;
   function readdir(path: string): Promise<string[]>;
   function readdir(
     path: string,
@@ -214,7 +217,7 @@ declare module 'node:fs/promises' {
   function rename(oldPath: string, newPath: string): Promise<void>;
   function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
 
-  export { writeFile, readFile, unlink, stat, readdir, mkdir, rename, rm };
+  export { writeFile, readFile, unlink, stat, chmod, readdir, mkdir, rename, rm };
 }
 
 // ── node:http ─────────────────────────────────────────────────────────────────

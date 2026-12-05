@@ -27,6 +27,7 @@ const strings: Record<Lang, Record<string, string>> = {
     'cinema.next': 'Next',
     // Nav
     'nav.logout': 'Log out',
+    'nav.reload': 'Refresh',
     'nav.manage': 'Manage',
     'nav.controls': 'Controls',
 
@@ -196,6 +197,7 @@ const strings: Record<Lang, Record<string, string>> = {
     'cinema.next': 'Вперёд',
     // Nav
     'nav.logout': 'Выйти',
+    'nav.reload': 'Обновить',
     'nav.manage': 'Управление',
     'nav.controls': 'Действия',
 
