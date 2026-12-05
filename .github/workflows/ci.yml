@@ -51,6 +51,12 @@ jobs:
       - name: Server tests and coverage gate
         run: node --run test:coverage:server
 
+      - name: Audio remux integration test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          node --test scripts/tests/audio-remux.test.mjs
+
       - name: Browser tests
         env:
           VIDIUM_CHROMIUM_PATH: /usr/bin/google-chrome

@@ -59,6 +59,8 @@ function navState(lang: string, isAdmin: boolean, isGuest: boolean): Record<stri
     sidebarEdit: false,
     dropdownOpen: false,
     loggingOut: false,
+    eventReload: 0,
+    reloadLabel: t(lang, 'nav.reload'),
     eventChannelReset: 0,
     eventVideoReset: 0,
     langHref: `/lang/${lang === 'ru' ? 'en' : 'ru'}`,

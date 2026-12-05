@@ -6,7 +6,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { rename, writeFile } from 'node:fs/promises';
+import { chmod, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { config } from '../config.ts';
 import { isValidVideoId, parseDate } from './validation.ts';
 
@@ -58,9 +58,10 @@ function youtubeLangArgs(): string[] {
   return ['--extractor-args', `youtube:lang=${config.DEFAULT_LANG}`];
 }
 
-function run(args: string[], opts: { tolerant?: boolean } = {}): Promise<string> {
+function run(args: string[], opts: { tolerant?: boolean; binary?: string } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('yt-dlp', args);
+    const binary = opts.binary ?? 'yt-dlp';
+    const proc = spawn(binary, args);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
 
@@ -73,7 +74,7 @@ function run(args: string[], opts: { tolerant?: boolean } = {}): Promise<string>
       if (code === 0 || (opts.tolerant && out.length > 0)) {
         resolve(out);
       } else {
-        reject(new Error(err || `yt-dlp exited with code ${code}`));
+        reject(new Error(err || `${binary} exited with code ${code}`));
       }
     });
 
@@ -146,6 +147,38 @@ export async function downloadAudio(youtubeId: string, destDir: string): Promise
     'after_move:%(duration)s',
     `https://www.youtube.com/watch?v=${youtubeId}`,
   ]);
+  // YouTube M4A can be fragmented DASH. Publish a regular, seekable M4A
+  // before the worker marks it ready; stream copy preserves the AAC packets.
+  const destination = `${destDir}/${youtubeId}.m4a`;
+  const temporary = `${destination}.remux`;
+  try {
+    const source = await stat(destination);
+    await run(
+      [
+        '-nostdin',
+        '-v',
+        'error',
+        '-y',
+        '-i',
+        destination,
+        '-map',
+        '0:a:0',
+        '-c:a',
+        'copy',
+        '-movflags',
+        '+faststart',
+        '-f',
+        'mp4',
+        temporary,
+      ],
+      { binary: 'ffmpeg' },
+    );
+    if ((await stat(temporary)).size === 0) throw new Error('ffmpeg produced empty audio');
+    await chmod(temporary, source.mode & 0o777);
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
   return parseInt(out.trim(), 10) || 0;
 }
 
