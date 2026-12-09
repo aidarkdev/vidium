@@ -36,6 +36,33 @@ import {
   setChannelTags,
 } from '../lib/channel.ts';
 import { fetchMeta } from '../lib/ytdlp.ts';
+import { setShortsCleanerEnabled } from '../lib/shorts-cleaner.ts';
+
+export async function handleSetShortsCleaner(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!requireAdminApi(req, res)) return;
+  if (!checkCsrf(req, res)) return;
+  let data: unknown;
+  try {
+    data = JSON.parse(await readBody(req));
+  } catch {
+    return json(res, 400, { error: 'invalid json' });
+  }
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    Object.keys(data).length !== 1 ||
+    typeof (data as { enabled?: unknown }).enabled !== 'boolean'
+  ) {
+    return json(res, 400, { error: 'invalid request' });
+  }
+  const enabled = (data as { enabled: boolean }).enabled;
+  setShortsCleanerEnabled(enabled);
+  json(res, 200, { ok: true, enabled });
+}
 
 async function unlinkIfExists(path: string): Promise<boolean> {
   try {
@@ -102,12 +129,12 @@ export async function handleAddVideo(req: IncomingMessage, res: ServerResponse):
     return json(res, 502, { error: 'failed to fetch video metadata' });
   }
 
-  insertVideos(
+  const inserted = insertVideos(
     [{ youtubeId, title: meta.title, date: meta.date, duration: meta.duration }],
     MANUAL_CHANNEL_ID,
     'manual',
   );
-  enqueue('download_thumbnail', { youtubeId });
+  if (inserted.length) enqueue('download_thumbnail', { youtubeId });
 
   json(res, 200, { ok: true, status: 'added', youtubeId });
 }

@@ -15,7 +15,15 @@ import {
   crawlChannel,
   fetchChapters,
 } from './lib/ytdlp.ts';
-import { fetchFeed } from './lib/rss.ts';
+import { fetchFeed, fetchShortsFeed } from './lib/rss.ts';
+import {
+  shortsCleanerEnabled,
+  markShorts,
+  markedShorts,
+  prepareShortCleanup,
+  removeShortFiles,
+  finishShortCleanup,
+} from './lib/shorts-cleaner.ts';
 import { checkDisk, type DeletedFile } from './lib/disk.ts';
 import { purgeExpired } from './lib/auth/sessions.ts';
 import {
@@ -33,11 +41,13 @@ import {
 } from './lib/channel.ts';
 import { processWorkerJob } from './worker-jobs.ts';
 import { pollRss } from './worker-rss.ts';
+import { pollShorts } from './worker-shorts.ts';
 import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 export type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 
 const POLL_INTERVAL_MS = 2000;
 const RSS_INTERVAL_MS = 30 * 60 * 1000;
+const SHORTS_INTERVAL_MS = 30 * 60 * 1000;
 const DISK_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const SESSION_PURGE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -55,6 +65,13 @@ const productionDependencies: WorkerRuntimeDependencies = {
   crawlChannel,
   fetchChapters,
   fetchFeed,
+  fetchShortsFeed,
+  shortsCleanerEnabled,
+  markShorts,
+  markedShorts,
+  prepareShortCleanup,
+  removeShortFiles,
+  finishShortCleanup,
   existsSync,
   checkDisk,
   purgeExpired,
@@ -86,6 +103,7 @@ export function createWorkerRuntime(
   let stopPromise: Promise<void> | undefined;
   let activeJobDrain: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;
+  let activeShortsPoll: Promise<void> | undefined;
   const intervalIds: unknown[] = [];
 
   async function runNextJob(): Promise<boolean> {
@@ -134,6 +152,16 @@ export function createWorkerRuntime(
     return activePoll;
   }
 
+  function startShortsPoll(): Promise<void> | undefined {
+    if (stopping || activeShortsPoll) return activeShortsPoll;
+    activeShortsPoll = pollShorts(dependencies, () => stopping)
+      .catch((err) => dependencies.error('Shorts cleaner failed:', err))
+      .finally(() => {
+        activeShortsPoll = undefined;
+      });
+    return activeShortsPoll;
+  }
+
   function start(): void {
     if (started || stopping) return;
     started = true;
@@ -141,6 +169,7 @@ export function createWorkerRuntime(
 
     intervalIds.push(dependencies.setInterval(startJobDrain, POLL_INTERVAL_MS));
     intervalIds.push(dependencies.setInterval(() => void startRssPoll(), RSS_INTERVAL_MS));
+    intervalIds.push(dependencies.setInterval(() => void startShortsPoll(), SHORTS_INTERVAL_MS));
     intervalIds.push(
       dependencies.setInterval(() => {
         if (stopping) return;
@@ -159,6 +188,7 @@ export function createWorkerRuntime(
     );
 
     startRssPoll();
+    if (dependencies.shortsCleanerEnabled()) startShortsPoll();
     startJobDrain();
     dependencies.log('worker started');
   }
@@ -172,13 +202,14 @@ export function createWorkerRuntime(
     stopPromise = Promise.allSettled([
       ...(activeJobDrain ? [activeJobDrain] : []),
       ...(activePoll ? [activePoll] : []),
+      ...(activeShortsPoll ? [activeShortsPoll] : []),
     ]).then(() => {
       dependencies.log('worker stopped cleanly');
     });
     return stopPromise;
   }
 
-  return { start, stop, runNextJob, startRssPoll };
+  return { start, stop, runNextJob, startRssPoll, startShortsPoll };
 }
 
 if (import.meta.main) {

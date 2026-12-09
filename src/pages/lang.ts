@@ -109,10 +109,13 @@ const strings: Record<Lang, Record<string, string>> = {
 
     // Admin
     'admin.title': 'Management',
+    'admin.shorts_cleaner': 'Clean confirmed YouTube Shorts (global)',
+    'admin.shorts_cleaner_hint':
+      'Checks eligible channels every 30 minutes; previously hidden Shorts stay hidden when paused.',
     'admin.jobs': 'Jobs queue',
     'admin.users': 'Users',
     'admin.channels': 'Channels',
-    'admin.statuses': 'Video statuses',
+    'admin.statuses': 'Video statuses (including hidden Shorts)',
     'admin.problem_rows': 'Active/problem statuses',
     'admin.downloaded': 'Downloaded videos',
     'admin.play_stats': 'Play statistics',
@@ -278,10 +281,13 @@ const strings: Record<Lang, Record<string, string>> = {
 
     // Admin
     'admin.title': 'Управление',
+    'admin.shorts_cleaner': 'Удалять подтверждённые YouTube Shorts (глобально)',
+    'admin.shorts_cleaner_hint':
+      'Проверка разрешённых каналов каждые 30 минут; скрытые Shorts остаются скрытыми после отключения.',
     'admin.jobs': 'Очередь джобов',
     'admin.users': 'Пользователи',
     'admin.channels': 'Каналы',
-    'admin.statuses': 'Статусы видео',
+    'admin.statuses': 'Статусы видео (включая скрытые Shorts)',
     'admin.problem_rows': 'Активные/проблемные статусы',
     'admin.downloaded': 'Скачанные видео',
     'admin.play_stats': 'Статистика проигрываний',

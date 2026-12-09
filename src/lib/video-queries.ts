@@ -86,21 +86,25 @@ const SEL_WITH_CHAPTERS = `
   FROM videos v LEFT JOIN channels c ON v.channel_id = c.id`;
 const GUEST_VISIBLE_WHERE = `c.guest_visible = 1`;
 
-const stmtGetByYoutubeId = db.prepare(`${SEL_WITH_CHAPTERS} WHERE v.youtube_id = ?`);
-const stmtGetByUid = db.prepare(`${SEL_WITH_CHAPTERS} WHERE v.uid = ?`);
-const stmtCountAll = db.prepare(`SELECT COUNT(*) AS count FROM videos`);
-const stmtGetAllPage = db.prepare(
-  `${SEL} ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
+const stmtGetByYoutubeId = db.prepare(
+  `${SEL_WITH_CHAPTERS} WHERE v.youtube_id = ? AND v.is_short = 0`,
 );
-const stmtCountByChannel = db.prepare(`SELECT COUNT(*) AS count FROM videos WHERE channel_id = ?`);
+const stmtGetByUid = db.prepare(`${SEL_WITH_CHAPTERS} WHERE v.uid = ? AND v.is_short = 0`);
+const stmtCountAll = db.prepare(`SELECT COUNT(*) AS count FROM videos WHERE is_short = 0`);
+const stmtGetAllPage = db.prepare(
+  `${SEL} WHERE v.is_short = 0 ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
+);
+const stmtCountByChannel = db.prepare(
+  `SELECT COUNT(*) AS count FROM videos WHERE channel_id = ? AND is_short = 0`,
+);
 const stmtGetByChannelPage = db.prepare(
-  `${SEL} WHERE v.channel_id = ? ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
+  `${SEL} WHERE v.channel_id = ? AND v.is_short = 0 ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
 );
 const stmtCountByTag = db.prepare(`
   SELECT COUNT(*) AS count
   FROM videos v
   JOIN channel_tags ct ON ct.channel_id = v.channel_id
-  WHERE ct.tag = ?`);
+   WHERE ct.tag = ? AND v.is_short = 0`);
 const stmtGetByTagPage = db.prepare(`
   SELECT v.uid, v.youtube_id, v.title, v.channel_id, v.date, v.duration, v.video_status, v.audio_status,
          '[]' AS chapters_json,
@@ -108,23 +112,23 @@ const stmtGetByTagPage = db.prepare(`
   FROM videos v
   JOIN channel_tags ct ON ct.channel_id = v.channel_id
   JOIN channels c ON v.channel_id = c.id
-  WHERE ct.tag = ?
+   WHERE ct.tag = ? AND v.is_short = 0
   ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`);
 const stmtCountByTagManual = db.prepare(
-  `SELECT COUNT(*) AS count FROM videos WHERE source_type = 'manual'`,
+  `SELECT COUNT(*) AS count FROM videos WHERE source_type = 'manual' AND is_short = 0`,
 );
 const stmtGetByTagManualPage = db.prepare(`
   SELECT v.uid, v.youtube_id, v.title, v.channel_id, v.date, v.duration, v.video_status, v.audio_status,
          '[]' AS chapters_json,
          COALESCE(NULLIF(c.display_name,''), c.name, '') AS channel_name
   FROM videos v JOIN channels c ON v.channel_id = c.id
-  WHERE v.source_type = 'manual'
+   WHERE v.source_type = 'manual' AND v.is_short = 0
   ORDER BY v.created_at DESC, v.date DESC LIMIT ? OFFSET ?`);
 const stmtGetSince = db.prepare(
-  `${SEL} WHERE v.created_at > ? ORDER BY v.date DESC, v.created_at DESC LIMIT 50`,
+  `${SEL} WHERE v.created_at > ? AND v.is_short = 0 ORDER BY v.date DESC, v.created_at DESC LIMIT 50`,
 );
 const stmtGetSinceByChannel = db.prepare(
-  `${SEL} WHERE v.created_at > ? AND v.channel_id = ? ORDER BY v.date DESC, v.created_at DESC LIMIT 50`,
+  `${SEL} WHERE v.created_at > ? AND v.channel_id = ? AND v.is_short = 0 ORDER BY v.date DESC, v.created_at DESC LIMIT 50`,
 );
 const stmtGetSinceByTag = db.prepare(`
   SELECT v.uid, v.youtube_id, v.title, v.channel_id, v.date, v.duration, v.video_status, v.audio_status,
@@ -133,44 +137,44 @@ const stmtGetSinceByTag = db.prepare(`
   FROM videos v
   JOIN channel_tags ct ON ct.channel_id = v.channel_id
   JOIN channels c ON v.channel_id = c.id
-  WHERE v.created_at > ? AND ct.tag = ?
+   WHERE v.created_at > ? AND ct.tag = ? AND v.is_short = 0
   ORDER BY v.date DESC, v.created_at DESC LIMIT 50`);
 const stmtGetSinceByTagManual = db.prepare(`
   SELECT v.uid, v.youtube_id, v.title, v.channel_id, v.date, v.duration, v.video_status, v.audio_status,
          '[]' AS chapters_json,
          COALESCE(NULLIF(c.display_name,''), c.name, '') AS channel_name
   FROM videos v JOIN channels c ON v.channel_id = c.id
-  WHERE v.created_at > ? AND v.source_type = 'manual'
+   WHERE v.created_at > ? AND v.source_type = 'manual' AND v.is_short = 0
   ORDER BY v.created_at DESC, v.date DESC LIMIT 50`);
 const stmtGetSinceReady = db.prepare(
-  `${SEL} WHERE (v.video_status = 'ready' OR v.audio_status = 'ready') AND v.ready_at > ? ORDER BY v.ready_at DESC LIMIT 50`,
+  `${SEL} WHERE v.is_short = 0 AND (v.video_status = 'ready' OR v.audio_status = 'ready') AND v.ready_at > ? ORDER BY v.ready_at DESC LIMIT 50`,
 );
 const stmtCountReady = db.prepare(
-  `SELECT COUNT(*) AS count FROM videos WHERE video_status = 'ready' OR audio_status = 'ready'`,
+  `SELECT COUNT(*) AS count FROM videos WHERE is_short = 0 AND (video_status = 'ready' OR audio_status = 'ready')`,
 );
 const stmtGetReadyPage = db.prepare(
-  `${SEL} WHERE v.video_status = 'ready' OR v.audio_status = 'ready' ORDER BY v.ready_at DESC LIMIT ? OFFSET ?`,
+  `${SEL} WHERE v.is_short = 0 AND (v.video_status = 'ready' OR v.audio_status = 'ready') ORDER BY v.ready_at DESC LIMIT ? OFFSET ?`,
 );
 const stmtGuestCountAll = db.prepare(`
   SELECT COUNT(*) AS count
   FROM videos v JOIN channels c ON v.channel_id = c.id
-  WHERE ${GUEST_VISIBLE_WHERE}`);
+   WHERE ${GUEST_VISIBLE_WHERE} AND v.is_short = 0`);
 const stmtGuestGetAllPage = db.prepare(
-  `${SEL} WHERE ${GUEST_VISIBLE_WHERE} ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
+  `${SEL} WHERE ${GUEST_VISIBLE_WHERE} AND v.is_short = 0 ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
 );
 const stmtGuestCountByChannel = db.prepare(`
   SELECT COUNT(*) AS count
   FROM videos v JOIN channels c ON v.channel_id = c.id
-  WHERE v.channel_id = ? AND ${GUEST_VISIBLE_WHERE}`);
+   WHERE v.channel_id = ? AND ${GUEST_VISIBLE_WHERE} AND v.is_short = 0`);
 const stmtGuestGetByChannelPage = db.prepare(
-  `${SEL} WHERE v.channel_id = ? AND ${GUEST_VISIBLE_WHERE} ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
+  `${SEL} WHERE v.channel_id = ? AND ${GUEST_VISIBLE_WHERE} AND v.is_short = 0 ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
 );
 const stmtGuestCountByTag = db.prepare(`
   SELECT COUNT(*) AS count
   FROM videos v
   JOIN channel_tags ct ON ct.channel_id = v.channel_id
   JOIN channels c ON v.channel_id = c.id
-  WHERE ct.tag = ? AND ${GUEST_VISIBLE_WHERE}`);
+   WHERE ct.tag = ? AND ${GUEST_VISIBLE_WHERE} AND v.is_short = 0`);
 const stmtGuestGetByTagPage = db.prepare(`
   SELECT v.uid, v.youtube_id, v.title, v.channel_id, v.date, v.duration, v.video_status, v.audio_status,
          '[]' AS chapters_json,
@@ -178,7 +182,7 @@ const stmtGuestGetByTagPage = db.prepare(`
   FROM videos v
   JOIN channel_tags ct ON ct.channel_id = v.channel_id
   JOIN channels c ON v.channel_id = c.id
-  WHERE ct.tag = ? AND ${GUEST_VISIBLE_WHERE}
+   WHERE ct.tag = ? AND ${GUEST_VISIBLE_WHERE} AND v.is_short = 0
   ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`);
 const stmtGetStatusSummary = db.prepare(`
   WITH s(status) AS (VALUES ('none'), ('queued'), ('downloading'), ('ready'), ('expired'))

@@ -43,6 +43,7 @@ export function pagerHtml(state) {
   return `<nav class="feed-pager-controls" data-ref="pager" aria-label="${htmlEscape(state.strings.pagination)}">
     <div class="feed-pager-status" data-ref="status">${statusHtml(state)}</div>
     <div class="feed-pager-buttons">
+      <button type="button" data-action="refresh-cards" ${state.loading ? 'disabled' : ''}>${htmlEscape(state.strings.refresh)}</button>
       <button
         type="button"
         class="feed-pager-nav"

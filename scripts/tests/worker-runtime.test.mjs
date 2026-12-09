@@ -120,6 +120,21 @@ function createFakeDependencies(overrides = {}) {
       calls.fetchFeed.push(youtubeChannelId);
       return [];
     },
+    shortsCleanerEnabled() {
+      return false;
+    },
+    async fetchShortsFeed() {
+      return [];
+    },
+    markShorts() {},
+    markedShorts() {
+      return [];
+    },
+    prepareShortCleanup() {
+      return false;
+    },
+    async removeShortFiles() {},
+    finishShortCleanup() {},
     existsSync() {
       return false;
     },
@@ -241,6 +256,67 @@ test('audio success transitions downloading to ready and ignores a non-positive 
   assert.deepEqual(fake.calls.duration, []);
   assert.deepEqual(fake.calls.chapters, [{ youtubeId: 'audio000001', chapters }]);
   assert.deepEqual(fake.calls.complete, [2]);
+});
+
+test('Shorts pass is independent, non-overlapping, pauses in-flight marks and resumes cleanup', async () => {
+  const fetched = deferred();
+  const youtubeChannelId = 'UCXuqSBlHAE6Xw-yeJA0Tunw';
+  const calls = { fetch: 0, mark: 0, cleanup: 0, finish: 0 };
+  let enabled = true;
+  const fake = createFakeDependencies({
+    shortsCleanerEnabled: () => enabled,
+    getRssChannels: () => [{ id: 2, youtubeChannelId }],
+    fetchShortsFeed: async () => {
+      calls.fetch++;
+      return fetched.promise;
+    },
+    markShorts: () => {
+      calls.mark++;
+    },
+    markedShorts: () => ['short000001'],
+    prepareShortCleanup: () => true,
+    removeShortFiles: async () => {
+      calls.cleanup++;
+    },
+    finishShortCleanup: () => {
+      calls.finish++;
+    },
+  });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  await flushPromises();
+  assert.equal(calls.fetch, 1);
+  const running = runtime.startShortsPoll();
+  assert.equal(calls.fetch, 1);
+  enabled = false;
+  fetched.resolve(['short000001']);
+  await running;
+  assert.deepEqual(calls, { fetch: 1, mark: 0, cleanup: 0, finish: 0 });
+  await runtime.startShortsPoll();
+  assert.equal(calls.fetch, 1);
+  enabled = true;
+  await runtime.startShortsPoll();
+  assert.deepEqual(calls, { fetch: 2, mark: 1, cleanup: 1, finish: 1 });
+  await runtime.stop('SIGTERM');
+});
+
+test('a failed Shorts feed does not prevent cleanup of previously marked IDs', async () => {
+  let cleaned = 0;
+  const fake = createFakeDependencies({
+    shortsCleanerEnabled: () => true,
+    getRssChannels: () => [{ id: 2, youtubeChannelId: 'UCXuqSBlHAE6Xw-yeJA0Tunw' }],
+    fetchShortsFeed: async () => {
+      throw new Error('503');
+    },
+    markedShorts: () => ['short000001'],
+    prepareShortCleanup: () => true,
+    removeShortFiles: async () => {
+      cleaned++;
+    },
+  });
+  await createWorkerRuntime(fake.dependencies).startShortsPoll();
+  assert.equal(cleaned, 1);
+  assert.equal(fake.calls.error.length, 1);
 });
 
 for (const kind of ['video', 'audio']) {
@@ -511,7 +587,7 @@ test('start is idempotent, resets stale jobs once and installs each lifecycle ti
   assert.equal(fake.calls.resetStale, 1);
   assert.deepEqual(
     fake.intervals.map((timer) => timer.timeout),
-    [2000, 30 * 60 * 1000, 5 * 60 * 1000, 60 * 60 * 1000],
+    [2000, 30 * 60 * 1000, 30 * 60 * 1000, 5 * 60 * 1000, 60 * 60 * 1000],
   );
   assert.deepEqual(fake.calls.fetchFeed, ['UC_ONE']);
   feed.resolve([]);

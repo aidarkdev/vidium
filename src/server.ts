@@ -45,6 +45,7 @@ import {
   handleSetChannelAutoDownload,
   handleSetChannelGuestVisible,
   handleSetChannelRssEnabled,
+  handleSetShortsCleaner,
   handleSetChannelTags,
   handleDeleteTag,
   handleReorderTag,
@@ -215,6 +216,7 @@ const routes: RouteConfig[] = [
     path: '/api/channel/rss-enabled',
     handler: handleSetChannelRssEnabled,
   },
+  { method: 'post', path: '/api/admin/shorts-cleaner', handler: handleSetShortsCleaner },
   {
     method: 'post',
     path: '/api/channel/reorder',

@@ -189,6 +189,10 @@ export function adminState(overrides = {}) {
       },
     ],
     currentUserId: 1,
+    shortsCleanerEnabled: false,
+    shortsCleanerSaving: false,
+    shortsCleanerLabel: 'Clean Shorts',
+    shortsCleanerHint: 'Checks every 30 minutes',
     statusSummary: [
       { status: 'none', videoCount: 0, audioCount: 0 },
       { status: 'queued', videoCount: 1, audioCount: 0 },
