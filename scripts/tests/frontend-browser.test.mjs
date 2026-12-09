@@ -1056,6 +1056,7 @@ browserTest(
       id: 'feed-card-pager',
       state: feedPagerState(),
     });
+    assert.equal(await page.locator('.feed-pager-controls [data-action="refresh-cards"]').count(), 0);
 
     await page.locator('.feed-pager-page[data-page="2"]').click();
     await page.waitForFunction(
@@ -1251,33 +1252,6 @@ browserTest(
     assert.deepEqual(result, { firstReplaced: true, secondPreserved: true, pollingIds: [] });
   },
 );
-
-browserTest('feed refresh removes a marked card without navigating or reloading', async (page) => {
-  await page.route('**/api/feed/cards?*', (route) =>
-    route.fulfill({
-      status: 200,
-      json: {
-        ok: true,
-        cards: [card({ uid: UID_TWO, title: 'Regular' })],
-        page: 1,
-        pageSize: 2,
-        pageCount: 1,
-        total: 1,
-      },
-    }),
-  );
-  await mountRealPart(page, {
-    partName: 'feed-card-pager',
-    id: 'feed-card-pager',
-    state: feedPagerState({ cards: [card(), card({ uid: UID_TWO })], total: 2, pageSize: 2 }),
-  });
-  await page.locator('[data-action="refresh-cards"]').click();
-  await page.waitForFunction(
-    () => window.__VIDIUM_TEST__.instances['feed-card-pager'].state.cards.length === 1,
-  );
-  assert.equal(await page.locator(`article.card[data-id="${UID_ONE}"]`).count(), 0);
-  assert.equal(await page.locator(`article.card[data-id="${UID_TWO}"]`).count(), 1);
-});
 
 browserTest(
   'feed polling retries transient failures and logs only once per failure streak',

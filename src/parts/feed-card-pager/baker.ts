@@ -26,7 +26,6 @@ function strings(lang: string): Record<string, string> {
     downloading: t(lang, 'card.downloading'),
     previous: t(lang, 'feed.page.previous'),
     next: t(lang, 'feed.page.next'),
-    refresh: t(lang, 'nav.reload'),
     pagination: t(lang, 'feed.page.pagination'),
     loading: t(lang, 'feed.page.loading'),
     error: t(lang, 'feed.page.error'),
