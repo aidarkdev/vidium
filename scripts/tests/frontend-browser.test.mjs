@@ -1056,7 +1056,10 @@ browserTest(
       id: 'feed-card-pager',
       state: feedPagerState(),
     });
-    assert.equal(await page.locator('.feed-pager-controls [data-action="refresh-cards"]').count(), 0);
+    assert.equal(
+      await page.locator('.feed-pager-controls [data-action="refresh-cards"]').count(),
+      0,
+    );
 
     await page.locator('.feed-pager-page[data-page="2"]').click();
     await page.waitForFunction(
