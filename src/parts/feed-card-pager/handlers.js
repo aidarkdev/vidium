@@ -232,9 +232,6 @@ async function loadPage(part, page, options = {}) {
 
 export default {
   events: {
-    'click [data-action="refresh-cards"]': (part) => {
-      if (!part.state.loading) void loadPage(part, part.state.page, { updateUrl: false });
-    },
     'click [data-action="page"]': (part, event) => {
       const btn = event.target.closest('[data-action="page"]');
       const page = normalizePage(btn.dataset.page, part.state.page);
