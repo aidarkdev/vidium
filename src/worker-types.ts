@@ -36,6 +36,13 @@ export interface WorkerRuntimeDependencies {
   ): Promise<{ channelYoutubeId: string; entries: VideoEntry[] }>;
   fetchChapters(youtubeId: string): Promise<VideoChapter[]>;
   fetchFeed(youtubeChannelId: string): Promise<VideoEntry[]>;
+  fetchShortsFeed(youtubeChannelId: string): Promise<string[]>;
+  shortsCleanerEnabled(): boolean;
+  markShorts(channelId: number, ids: string[]): void;
+  markedShorts(): string[];
+  prepareShortCleanup(id: string): boolean;
+  removeShortFiles(mediaDir: string, id: string, stillEnabled: () => boolean): Promise<void>;
+  finishShortCleanup(id: string): void;
   existsSync(path: string): boolean;
   checkDisk(onDeleted: (file: DeletedFile) => void): Promise<void>;
   purgeExpired(): void;
@@ -61,4 +68,5 @@ export interface WorkerRuntime {
   stop(signal: string): Promise<void>;
   runNextJob(): Promise<boolean>;
   startRssPoll(): Promise<void> | undefined;
+  startShortsPoll(): Promise<void> | undefined;
 }

@@ -70,7 +70,8 @@ db.exec(`
     audio_status TEXT    NOT NULL DEFAULT 'none'
                    CHECK(audio_status IN ('none','queued','downloading','ready','expired')),
     source_type  TEXT    NOT NULL DEFAULT 'channel'
-                   CHECK(source_type IN ('channel','manual')),
+                    CHECK(source_type IN ('channel','manual')),
+    is_short     INTEGER NOT NULL DEFAULT 0 CHECK(is_short IN (0, 1)),
     created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     ready_at     TEXT,
     chapters_json TEXT   NOT NULL DEFAULT '[]'
@@ -126,6 +127,12 @@ db.exec(`
     name       TEXT PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
   );
+
+  CREATE TABLE IF NOT EXISTS shorts_cleaner (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1))
+  );
+  INSERT OR IGNORE INTO shorts_cleaner (id, enabled) VALUES (1, 0);
 `);
 
 // Import the legacy append-only events exactly once. The old table is retained
@@ -187,6 +194,12 @@ if (!hasColumn('channels', 'rss_enabled')) {
 
 if (!hasColumn('videos', 'chapters_json')) {
   db.exec(`ALTER TABLE videos ADD COLUMN chapters_json TEXT NOT NULL DEFAULT '[]'`);
+}
+
+if (!hasColumn('videos', 'is_short')) {
+  db.exec(
+    'ALTER TABLE videos ADD COLUMN is_short INTEGER NOT NULL DEFAULT 0 CHECK(is_short IN (0, 1))',
+  );
 }
 
 if (!hasColumn('videos', 'uid')) {

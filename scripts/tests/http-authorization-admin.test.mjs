@@ -17,6 +17,7 @@ const ADMIN_APIS = [
   '/api/channel/auto-download',
   '/api/channel/guest-visible',
   '/api/channel/rss-enabled',
+  '/api/admin/shorts-cleaner',
   '/api/channel/reorder',
   '/api/tag/reorder',
   '/api/tag/delete',
@@ -86,6 +87,47 @@ test('every admin API enforces guest, user, Origin, and admin validation boundar
       `${path}: invalid admin request mutated DB`,
     );
   }
+});
+
+test('global cleaner switch persists strict admin booleans and is baked in both languages', async () => {
+  const admin = h.seedUser({ login: 'shorts-admin', role: 'admin' });
+  const en = h.sessionCookie(admin, { lang: 'en' });
+  const ru = h.sessionCookie(admin, { lang: 'ru' });
+  const setting = () =>
+    h.db.prepare('SELECT enabled FROM shorts_cleaner WHERE id = 1').get().enabled;
+  assert.equal(setting(), 0);
+  for (const enabled of ['true', 1, null, {}, []]) {
+    await h.readJson(
+      await h.sameOrigin('/api/admin/shorts-cleaner', {
+        method: 'POST',
+        cookie: en.header,
+        json: { enabled },
+      }),
+      400,
+    );
+    assert.equal(setting(), 0);
+  }
+  assert.deepEqual(
+    await h.readJson(
+      await h.sameOrigin('/api/admin/shorts-cleaner', {
+        method: 'POST',
+        cookie: en.header,
+        json: { enabled: true },
+      }),
+      200,
+    ),
+    { ok: true, enabled: true },
+  );
+  assert.equal(setting(), 1);
+  const enState = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie: en.header })))[
+    'admin-page'
+  ];
+  const ruState = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie: ru.header })))[
+    'admin-page'
+  ];
+  assert.equal(enState.shortsCleanerEnabled, true);
+  assert.equal(ruState.shortsCleanerEnabled, true);
+  assert.notEqual(enState.shortsCleanerLabel, ruState.shortsCleanerLabel);
 });
 
 test('admin HTML authorization redirects guests, forbids users, and renders for admins', async () => {

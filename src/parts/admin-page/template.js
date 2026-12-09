@@ -451,6 +451,15 @@ export default function template(state) {
     ${contentsLinks(state)}
     ${renderProxyStatus(state)}
     ${renderDiskStatus(state)}
+    <section class="admin-section">
+      <label>
+        <input type="checkbox" data-ref="shortsCleaner" data-action="admin-shorts-cleaner"
+          ${state.shortsCleanerEnabled ? 'checked' : ''}
+          ${state.shortsCleanerSaving ? 'disabled' : ''}>
+        ${htmlEscape(state.shortsCleanerLabel)}
+      </label>
+      <p>${htmlEscape(state.shortsCleanerHint)}</p>
+    </section>
     <div data-ref="channels">
       ${table(state.sections.channels, channelsHead(state.cols), renderChannels(state), 'admin-channels', state.contentsLink)}
     </div>

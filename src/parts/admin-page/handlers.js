@@ -73,6 +73,21 @@ function applySummaryReset(summary, beforeRow, resetStatus) {
 
 export default {
   events: {
+    'change [data-action="admin-shorts-cleaner"]': async (part, event) => {
+      if (part.state.shortsCleanerSaving) return;
+      const enabled = event.target.checked;
+      part.set({ shortsCleanerSaving: true, shortsCleanerEnabled: enabled });
+      try {
+        await postJson('/api/admin/shorts-cleaner', { enabled });
+      } catch (err) {
+        part.set({
+          shortsCleanerEnabled: !enabled,
+          errorMessage: err.message || part.state.actions.error,
+        });
+      } finally {
+        part.set('shortsCleanerSaving', false);
+      }
+    },
     'click [data-action="admin-delete-files"]': async (part, event) => {
       const btn = event.target.closest('[data-action]');
       const youtubeId = btn.dataset.youtubeId;
@@ -289,6 +304,12 @@ export default {
     },
   },
   state: {
+    shortsCleanerEnabled: (part, value) => {
+      part.refs.shortsCleaner.checked = value;
+    },
+    shortsCleanerSaving: (part, value) => {
+      part.refs.shortsCleaner.disabled = value;
+    },
     channels: (part) => {
       part.refs.channels.innerHTML = table(
         part.state.sections.channels,

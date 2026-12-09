@@ -10,6 +10,7 @@ export {
   handleSetChannelAutoDownload,
   handleSetChannelGuestVisible,
   handleSetChannelRssEnabled,
+  handleSetShortsCleaner,
   handleReorderChannel,
   handleReorderTag,
   handleDeleteTag,

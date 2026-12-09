@@ -7,6 +7,57 @@ const h = await createHttpHarness('download-feed');
 test.beforeEach(() => h.cleanDatabase());
 test.after(async () => h.close());
 
+test('marked Shorts are absent from feeds and direct access for guests and users', async () => {
+  const channel = h.seedChannel({ name: 'public-shorts', guestVisible: true });
+  const hidden = h.seedVideo({ channelId: channel.id, videoStatus: 'ready', audioStatus: 'ready' });
+  const visible = h.seedVideo({ channelId: channel.id });
+  h.seedTag(channel.id, 'topic');
+  h.db.prepare('UPDATE videos SET is_short = 1 WHERE uid = ?').run(hidden.uid);
+  const session = h.sessionCookie(h.seedUser({ login: 'shorts-viewer' }));
+  for (const cookie of [undefined, session.header]) {
+    const opts = cookie ? { cookie } : {};
+    const cards = await h.readJson(await h.noOrigin('/api/feed/cards', opts), 200);
+    assert.deepEqual(
+      cards.cards.map((item) => item.uid),
+      [visible.uid],
+    );
+    assert.equal(cards.total, 1);
+    for (const path of [
+      `/v/${hidden.uid}`,
+      `/a/${hidden.uid}`,
+      `/media/v/${hidden.uid}`,
+      `/media/a/${hidden.uid}`,
+      `/t/${hidden.uid}`,
+    ]) {
+      await h.readText(await h.noOrigin(path, opts), 404);
+    }
+    assert.deepEqual(
+      await h.readJson(await h.noOrigin(`/api/status?ids=${hidden.uid}`, opts), 200),
+      {},
+    );
+    await h.readJson(
+      await h.sameOrigin('/api/download', {
+        ...opts,
+        method: 'POST',
+        json: { uid: hidden.uid, type: 'video' },
+      }),
+      404,
+    );
+  }
+  assert.deepEqual(
+    await h
+      .readJson(
+        await h.noOrigin('/api/since?t=0', {
+          cookie: session.header,
+        }),
+        200,
+      )
+      .then((rows) => rows.map((item) => item.uid)),
+    [visible.uid],
+  );
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n, 0);
+});
+
 test('download rejects invalid JSON, uid/type, missing videos, and hostile origins', async () => {
   const channel = h.seedChannel({ name: 'public-invalid', guestVisible: true });
   const video = h.seedVideo({ channelId: channel.id });

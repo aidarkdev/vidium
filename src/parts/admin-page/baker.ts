@@ -10,6 +10,7 @@ import {
   getVideoStatusSummary,
 } from '../../lib/video-queries.ts';
 import { t } from '../../pages/lang.ts';
+import { shortsCleanerEnabled } from '../../lib/shorts-cleaner.ts';
 
 interface AdminBakeContext {
   lang: string;
@@ -30,6 +31,10 @@ export function bakeAdminPage(ctx: AdminBakeContext): {
       jobs: getRecentJobs(200),
       users: listUsers(),
       channels: getAllChannels(),
+      shortsCleanerEnabled: shortsCleanerEnabled(),
+      shortsCleanerSaving: false,
+      shortsCleanerLabel: t(lang, 'admin.shorts_cleaner'),
+      shortsCleanerHint: t(lang, 'admin.shorts_cleaner_hint'),
       currentUserId: ctx.currentUserId,
       statusSummary: getVideoStatusSummary(),
       problemRows: getProblemStatusRows(200),

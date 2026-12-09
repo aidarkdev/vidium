@@ -151,6 +151,10 @@ async function poll(part) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
       throw new Error('status response is invalid');
     }
+    if (part.state.pollingIds.some((id) => !Object.hasOwn(data, id))) {
+      void loadPage(part, part.state.page, { updateUrl: false });
+      return;
+    }
 
     let pollingIds = part.state.pollingIds;
     const patchCardStatusUpdates = [];
@@ -228,6 +232,9 @@ async function loadPage(part, page, options = {}) {
 
 export default {
   events: {
+    'click [data-action="refresh-cards"]': (part) => {
+      if (!part.state.loading) void loadPage(part, part.state.page, { updateUrl: false });
+    },
     'click [data-action="page"]': (part, event) => {
       const btn = event.target.closest('[data-action="page"]');
       const page = normalizePage(btn.dataset.page, part.state.page);

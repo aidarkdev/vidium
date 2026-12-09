@@ -104,7 +104,11 @@ const stmtInsertChannelTag = db.prepare(
 const stmtGetTags = db.prepare(`
   SELECT tl.tag, COALESCE(NULLIF(tl.label, ''), tl.tag) AS label, tl.sort_order AS sortOrder
   FROM tags tl
-  WHERE EXISTS (SELECT 1 FROM channel_tags ct WHERE ct.tag = tl.tag)
+  WHERE EXISTS (
+    SELECT 1 FROM channel_tags ct
+    JOIN videos v ON v.channel_id = ct.channel_id
+    WHERE ct.tag = tl.tag AND v.is_short = 0
+  )
   ORDER BY CASE WHEN tl.sort_order = 0 THEN 1 ELSE 0 END,
            tl.sort_order ASC,
            label COLLATE NOCASE,
@@ -118,7 +122,8 @@ const stmtGetGuestVisibleTags = db.prepare(`
     FROM channel_tags ct
     JOIN channels c ON c.id = ct.channel_id
     JOIN videos v ON v.channel_id = c.id
-    WHERE ct.tag = tl.tag
+     WHERE ct.tag = tl.tag
+       AND v.is_short = 0
       AND c.guest_visible = 1
       AND c.id != ?
   )

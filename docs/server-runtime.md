@@ -220,6 +220,13 @@ Examples:
 - `GET /api/since?...` returns new videos since a timestamp for feed updates.
 - `GET /api/feed/cards?...` returns one paginated card collection page for feed controls.
 - `POST /api/channel/rss-enabled` stores whether the worker should include a channel in periodic RSS polling. Initial explicit channel crawling is unaffected.
+- `POST /api/admin/shorts-cleaner` accepts only `{ "enabled": true|false }` from an admin with same-origin CSRF validation. The global checkbox on `/admin` controls an independent, default-off worker cleaner; it does not change mixed channel RSS discovery or restore previously hidden videos.
+
+## Optional YouTube Shorts cleaner
+
+When enabled, the worker checks each RSS-enabled channel with a valid `UC…` ID at startup and every 30 minutes thereafter. It reads YouTube's **unofficial** generated Atom feed at `playlist_id=UUSH` plus the channel ID without `UC`. This feed is not a guaranteed API: it exposes roughly 15 recent items and can return 503 (or other failures). Historical Shorts that never appear there may remain in the catalog. Failed, malformed or mismatched responses do not classify videos; absence from a successful feed never clears a classification.
+
+Confirmed channel-source Shorts retain their DB row and `is_short = 1` marker, but disappear from feeds, counts, status, player, download, thumbnail and protected media routes even while the switch is off. The cleaner cancels only pending jobs for those IDs. Processing jobs finish normally; a later pass removes the video's owned files (including temporary outputs) and resets its media statuses. Failed file removal is retried on later passes. A worker restart restores abandoned jobs before cleaner cleanup. Disabling the switch pauses new checks and cleanup without restarting either service; re-enabling resumes at the next 30-minute tick (or worker startup). Existing Shorts markers remain hidden throughout.
 
 ## Protected Media Flow
 
