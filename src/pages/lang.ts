@@ -28,6 +28,7 @@ const strings: Record<Lang, Record<string, string>> = {
     // Nav
     'nav.logout': 'Log out',
     'nav.reload': 'Refresh',
+    'nav.politics_error': 'Could not save preference',
     'nav.manage': 'Manage',
     'nav.controls': 'Controls',
 
@@ -201,6 +202,7 @@ const strings: Record<Lang, Record<string, string>> = {
     // Nav
     'nav.logout': 'Выйти',
     'nav.reload': 'Обновить',
+    'nav.politics_error': 'Не удалось сохранить настройку',
     'nav.manage': 'Управление',
     'nav.controls': 'Действия',
 

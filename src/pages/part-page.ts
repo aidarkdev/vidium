@@ -31,10 +31,19 @@ export function mountScript(
   </script>`;
 }
 
-function navState(lang: string, isAdmin: boolean, isGuest: boolean): Record<string, unknown> {
+function navState(
+  lang: string,
+  isAdmin: boolean,
+  isGuest: boolean,
+  showPolitics = true,
+): Record<string, unknown> {
   return {
     isAdmin,
     isGuest,
+    showPolitics,
+    politicsPending: false,
+    politicsError: '',
+    politicsErrorLabel: t(lang, 'nav.politics_error'),
     controlsLabel: t(lang, 'nav.controls'),
     manageLabel: t(lang, 'nav.manage'),
     editLabel: t(lang, 'sidebar.edit'),
@@ -105,6 +114,7 @@ interface PartPageOptions {
   mainClass?: string;
   bodyClass?: string;
   isGuest?: boolean;
+  showPolitics?: boolean;
 }
 
 export function renderPartPage(opts: PartPageOptions): string {
@@ -113,7 +123,7 @@ export function renderPartPage(opts: PartPageOptions): string {
   const bodyClass = opts.bodyClass ? ` class="${escapeHtml(opts.bodyClass)}"` : '';
   const baked = {
     ...opts.baked,
-    'nav-controls': navState(opts.lang, opts.isAdmin, opts.isGuest ?? false),
+    'nav-controls': navState(opts.lang, opts.isAdmin, opts.isGuest ?? false, opts.showPolitics),
     'media-queue': mediaQueueState(opts.lang),
     'back-top': { visible: false, eventScrollTop: 0 },
   };

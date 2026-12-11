@@ -17,6 +17,7 @@ export function handleAdmin(req: IncomingMessage, res: ServerResponse): void {
       lang: session.data.lang ?? config.DEFAULT_LANG,
       currentUserId: session.userId,
       isAdmin: session.role === 'admin',
+      showPolitics: session.data.showPolitics,
     }),
   );
 }

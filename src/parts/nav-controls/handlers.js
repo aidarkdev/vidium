@@ -74,6 +74,20 @@ export default {
     'change [data-action="toggle-edit"]': (part, event) => {
       part.set('sidebarEdit', event.target.checked);
     },
+    'change [data-action="toggle-politics"]': async (part, event) => {
+      const previous = part.state.showPolitics;
+      part.set({ showPolitics: event.target.checked, politicsPending: true, politicsError: '' });
+      try {
+        await postJson('/api/feed/politics', { showPolitics: part.state.showPolitics });
+        part.set('eventReload', part.state.eventReload + 1);
+      } catch {
+        part.set({
+          showPolitics: previous,
+          politicsPending: false,
+          politicsError: part.state.politicsErrorLabel,
+        });
+      }
+    },
     'click [data-action="toggle-channel-details"]': (part, event) => {
       event.preventDefault();
       part.set('channelDetailsOpen', !part.state.channelDetailsOpen);
@@ -89,6 +103,15 @@ export default {
   },
   state: {
     eventReload: () => location.reload(),
+    showPolitics: (part, value) => {
+      part.refs.politics.checked = value;
+    },
+    politicsPending: (part, value) => {
+      part.refs.politics.disabled = value;
+    },
+    politicsError: (part, value) => {
+      part.refs.politicsError.textContent = value;
+    },
     loggingOut: (_part, value) => {
       if (!value) return;
       try {

@@ -117,6 +117,153 @@ test('download rejects invalid JSON, uid/type, missing videos, and hostile origi
   assert.deepEqual(h.mutableDatabaseSnapshot(), before);
 });
 
+test('session politics switch filters only authenticated All feed before pagination', async () => {
+  const regular = h.seedChannel({ name: 'regular', guestVisible: true });
+  const politics = h.seedChannel({ name: 'political', guestVisible: true });
+  h.seedTag(politics.id, 'политика');
+  h.seedTag(politics.id, 'topic');
+  const politicalVideo = h.seedVideo({ channelId: politics.id, videoStatus: 'ready' });
+  const regularUids = [];
+  for (let index = 0; index < 43; index++) {
+    regularUids.push(h.seedVideo({ channelId: regular.id }).uid);
+  }
+  const session = h.sessionCookie(h.seedUser({ login: 'politics-viewer' }), {
+    lang: 'en',
+    sidebarMode: 'tags',
+  });
+  const before = await h.readJson(
+    await h.noOrigin('/api/feed/cards?tag=all', { cookie: session.header }),
+    200,
+  );
+  assert.equal(before.total, 44);
+  assert.deepEqual(
+    await h.readJson(
+      await h.sameOrigin('/api/feed/politics', {
+        method: 'POST',
+        cookie: session.header,
+        json: { showPolitics: false },
+      }),
+      200,
+    ),
+    { ok: true, showPolitics: false },
+  );
+  assert.equal(h.sessions.getSession(session.sid).data.showPolitics, false);
+  assert.equal(h.sessions.getSession(session.sid).data.sidebarMode, 'tags');
+  const first = await h.readJson(
+    await h.noOrigin('/api/feed/cards?tag=all', { cookie: session.header }),
+    200,
+  );
+  const second = await h.readJson(
+    await h.noOrigin('/api/feed/cards?tag=all&page=2', { cookie: session.header }),
+    200,
+  );
+  assert.equal(first.total, 43);
+  assert.equal(first.pageCount, 2);
+  assert.equal(first.cards.length, 42);
+  assert.equal(second.cards.length, 1);
+  assert.equal(second.page, 2);
+  assert.ok(regularUids.includes(second.cards[0].uid));
+  assert.ok(![...first.cards, ...second.cards].some((card) => card.uid === politicalVideo.uid));
+  const baked = h.parseBaked(
+    await h.readHtml(await h.noOrigin('/feed?page=2', { cookie: session.header })),
+  );
+  assert.equal(baked['nav-controls'].showPolitics, false);
+  assert.equal(baked['feed-card-pager'].total, 43);
+  assert.equal(baked['feed-card-pager'].cards.length, 1);
+  const topic = await h.readJson(
+    await h.noOrigin('/api/feed/cards?tag=topic', { cookie: session.header }),
+    200,
+  );
+  assert.deepEqual(
+    topic.cards.map((card) => card.uid),
+    [politicalVideo.uid],
+  );
+  const ready = await h.readJson(
+    await h.noOrigin('/api/feed/cards?tag=ready', { cookie: session.header }),
+    200,
+  );
+  assert.ok(ready.cards.some((card) => card.uid === politicalVideo.uid));
+  const channel = await h.readJson(
+    await h.noOrigin(`/api/feed/cards?channelId=${politics.id}`, { cookie: session.header }),
+    200,
+  );
+  assert.deepEqual(
+    channel.cards.map((card) => card.uid),
+    [politicalVideo.uid],
+  );
+  const guest = await h.readJson(await h.noOrigin('/api/feed/cards?tag=all'), 200);
+  assert.equal(guest.total, 44);
+  assert.equal(
+    h.parseBaked(await h.readHtml(await h.noOrigin('/feed')))['nav-controls'].isGuest,
+    true,
+  );
+  assert.equal(
+    h.parseBaked(await h.readHtml(await h.noOrigin('/login')))['nav-controls'].isGuest,
+    true,
+  );
+  await h.readJson(
+    await h.sameOrigin('/api/feed/politics', {
+      method: 'POST',
+      cookie: session.header,
+      json: { showPolitics: true },
+    }),
+    200,
+  );
+  const restored = await h.readJson(
+    await h.noOrigin('/api/feed/cards?tag=all', { cookie: session.header }),
+    200,
+  );
+  assert.equal(restored.total, 44);
+});
+
+test('politics preference requires a session, valid boolean and same-origin request', async () => {
+  const session = h.sessionCookie(h.seedUser({ login: 'politics-validation' }));
+  assert.deepEqual(
+    await h.readJson(
+      await h.sameOrigin('/api/feed/politics', { method: 'POST', json: { showPolitics: false } }),
+      401,
+    ),
+    { error: 'unauthorized' },
+  );
+  for (const json of [{ showPolitics: 'false' }, { showPolitics: false, extra: true }, {}]) {
+    assert.deepEqual(
+      await h.readJson(
+        await h.sameOrigin('/api/feed/politics', {
+          method: 'POST',
+          cookie: session.header,
+          json,
+        }),
+        400,
+      ),
+      { error: 'invalid request' },
+    );
+  }
+  assert.deepEqual(
+    await h.readJson(
+      await h.noOrigin('/api/feed/politics', {
+        method: 'POST',
+        cookie: session.header,
+        headers: { 'Content-Type': 'application/json' },
+        body: '{',
+      }),
+      400,
+    ),
+    { error: 'invalid json' },
+  );
+  assert.deepEqual(
+    await h.readJson(
+      await h.hostileOrigin('/api/feed/politics', {
+        method: 'POST',
+        cookie: session.header,
+        json: { showPolitics: false },
+      }),
+      403,
+    ),
+    { error: 'forbidden' },
+  );
+  assert.equal(h.sessions.getSession(session.sid).data.showPolitics, undefined);
+});
+
 test('guest download sees public videos while an authenticated user can queue private videos', async () => {
   const publicChannel = h.seedChannel({ name: 'public-download', guestVisible: true });
   const privateChannel = h.seedChannel({ name: 'private-download' });

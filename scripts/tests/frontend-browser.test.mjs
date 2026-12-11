@@ -202,6 +202,72 @@ browserTest('cinema navigation moves from header to pinned sidebar below uploads
 });
 
 browserTest(
+  'politics checkbox is private, restores on failure and reloads after saving',
+  async (page) => {
+    await mountRealPart(page, {
+      partName: 'nav-controls',
+      id: 'guest-nav',
+      state: navState({ isGuest: true, isAdmin: false }),
+    });
+    assert.equal(await page.locator('[data-action="toggle-politics"]').count(), 0);
+    assert.equal(
+      await page.locator('[data-action="reload"]').getAttribute('aria-label'),
+      'Refresh',
+    );
+    assert.equal(await page.locator('[data-action="reload"] svg').count(), 1);
+    await destroyPart(page, 'guest-nav');
+
+    let requests = 0;
+    await page.route('**/api/feed/politics', (route) => {
+      assert.deepEqual(route.request().postDataJSON(), { showPolitics: false });
+      requests += 1;
+      return route.fulfill({
+        status: requests === 1 ? 500 : 200,
+        json: requests === 1 ? { error: 'failure' } : { ok: true, showPolitics: false },
+      });
+    });
+    await mountRealPart(page, {
+      partName: 'nav-controls',
+      id: 'user-nav',
+      params: {
+        microState: navState({ isGuest: false, isAdmin: true }),
+      },
+    });
+    await page.addStyleTag({
+      content: await readFile(new URL('../../src/static/css/style.css', import.meta.url), 'utf8'),
+    });
+    await page.evaluate(() => {
+      const nav = document.createElement('nav');
+      nav.className = 'nav';
+      nav.innerHTML = `<div class="nav-inner">
+      <div class="nav-brand"><a class="nav-logo" href="/">paguo</a><div class="media-queue-open">○</div></div>
+      <div class="nav-links"></div>
+    </div>`;
+      nav.querySelector('.nav-links').append(document.querySelector('.nav-controls'));
+      document.body.prepend(nav);
+    });
+    await page.setViewportSize({ width: 320, height: 800 });
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+    const checkbox = page.locator('[data-action="toggle-politics"]');
+    assert.equal(await checkbox.isChecked(), true);
+    assert.equal(await page.locator('.nav-politics span').textContent(), 'политика');
+    await checkbox.uncheck();
+    await page.waitForFunction(
+      () => document.querySelector('[data-ref="politicsError"]').textContent === 'Save failed',
+    );
+    assert.equal(await checkbox.isChecked(), true);
+    assert.equal(await checkbox.isEnabled(), true);
+    await checkbox.uncheck();
+    await page.waitForLoadState('load');
+    await page.waitForFunction(() => !document.querySelector('[data-action="toggle-politics"]'));
+    assert.equal(requests, 2);
+  },
+);
+
+browserTest(
   'cinema form is separate from library and fits wide and narrow screens',
   async (page) => {
     await mountRealPart(page, { partName: 'cinema-page', id: 'cinema-page', state: cinemaState() });

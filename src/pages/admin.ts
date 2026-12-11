@@ -5,6 +5,7 @@ interface AdminRenderContext {
   lang: string;
   currentUserId: number;
   isAdmin: boolean;
+  showPolitics?: boolean;
 }
 
 export function renderAdminPage(ctx: AdminRenderContext): string {
@@ -16,6 +17,7 @@ export function renderAdminPage(ctx: AdminRenderContext): string {
   return renderPartPage({
     lang: ctx.lang,
     isAdmin: ctx.isAdmin,
+    showPolitics: ctx.showPolitics,
     baked: { [page.id]: page.state },
     body: mountScript('/parts/admin-page/index.js', page.id),
   });

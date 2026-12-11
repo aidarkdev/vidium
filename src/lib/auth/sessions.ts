@@ -11,6 +11,7 @@ import { config } from '../../config.ts';
 export interface SessionData {
   lang?: string;
   sidebarMode?: 'channels' | 'tags';
+  showPolitics?: boolean;
 }
 
 export type UserRole = 'user' | 'admin';

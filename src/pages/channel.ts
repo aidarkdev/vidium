@@ -10,6 +10,7 @@ interface ChannelRenderContext {
   sidebarMode?: 'channels' | 'tags';
   page?: number;
   viewerMode?: ViewerMode;
+  showPolitics?: boolean;
 }
 
 export function renderChannelPage(ctx: ChannelRenderContext): string | undefined {
@@ -29,6 +30,7 @@ export function renderChannelPage(ctx: ChannelRenderContext): string | undefined
     lang: ctx.lang,
     isAdmin: ctx.isAdmin,
     isGuest: ctx.viewerMode === 'guest',
+    showPolitics: ctx.showPolitics,
     baked: { [page.id]: page.state, [pager.id]: pager.state },
     mainClass: 'feed-main',
     bodyClass: 'feed-layout',

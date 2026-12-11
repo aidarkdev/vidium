@@ -10,6 +10,7 @@ interface FeedRenderContext {
   sidebarMode?: 'channels' | 'tags';
   page?: number;
   viewerMode?: ViewerMode;
+  showPolitics?: boolean;
 }
 
 export function renderFeedPage(ctx: FeedRenderContext): string {
@@ -20,12 +21,14 @@ export function renderFeedPage(ctx: FeedRenderContext): string {
     page: ctx.page,
     activeTag: ctx.params.tag ?? 'all',
     viewerMode: ctx.viewerMode,
+    showPolitics: ctx.showPolitics,
   });
 
   return renderPartPage({
     lang: ctx.lang,
     isAdmin: ctx.isAdmin,
     isGuest: ctx.viewerMode === 'guest',
+    showPolitics: ctx.showPolitics,
     baked: { [page.id]: page.state, [pager.id]: pager.state },
     mainClass: 'feed-main',
     bodyClass: 'feed-layout',
