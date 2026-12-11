@@ -254,6 +254,14 @@ browserTest(
     const checkbox = page.locator('[data-action="toggle-politics"]');
     assert.equal(await checkbox.isChecked(), true);
     assert.equal(await page.locator('.nav-politics span').textContent(), 'политика');
+    assert.equal(
+      await page.locator('.nav-controls > :first-child').getAttribute('class'),
+      'nav-edit nav-politics',
+    );
+    assert.equal(
+      await page.locator('.nav-controls > :nth-child(3)').getAttribute('class'),
+      'nav-dropdown',
+    );
     await checkbox.uncheck();
     await page.waitForFunction(
       () => document.querySelector('[data-ref="politicsError"]').textContent === 'Save failed',
