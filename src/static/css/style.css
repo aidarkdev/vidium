@@ -240,10 +240,18 @@ a:hover { text-decoration: underline; }
 }
 
 .nav-logo {
+  display: inline-flex;
+  align-items: center;
   font-size: 1.5rem;
   font-weight: 600;
   line-height: 1;
   color: var(--text-strong);
+}
+
+.nav-logo-icon {
+  display: none;
+  width: 1.75rem;
+  height: 1.75rem;
 }
 
 .nav-logo:hover {
@@ -1699,22 +1707,43 @@ button.btn-audio:hover {
 }
 
 @media (max-width: 520px) {
-  :root {
-    --site-nav-height: 6rem;
+  .nav-logo-text {
+    display: none;
   }
 
-  .nav-inner {
-    flex-wrap: wrap;
-    justify-content: center;
-    align-content: center;
-  }
-
-  .nav-links {
-    width: 100%;
-    justify-content: center;
+  .nav-logo-icon {
+    display: block;
   }
 
   .nav-controls {
-    gap: 0.4rem;
+    gap: 0.3rem;
+  }
+
+  .nav-inner {
+    gap: 0.35rem;
+  }
+}
+
+@media (max-width: 400px) {
+  .nav-inner {
+    padding-inline: 0.4rem;
+    gap: 0.25rem;
+  }
+
+  .nav-brand {
+    gap: 0.15rem;
+  }
+
+  .media-queue-open {
+    width: 1.75rem;
+  }
+
+  .nav-controls {
+    gap: 0.2rem;
+    font-size: 0.75rem;
+  }
+
+  .nav-controls .nav-politics {
+    font-size: inherit;
   }
 }
