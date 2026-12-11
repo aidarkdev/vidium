@@ -165,7 +165,10 @@ export function renderPartPage(opts: PartPageOptions): string {
       <nav class="nav">
         <div class="nav-inner">
           <div class="nav-brand">
-            <a class="nav-logo" href="/">paguo</a>
+            <a class="nav-logo" href="/" aria-label="paguo">
+              <span class="nav-logo-text">paguo</span>
+              <img class="nav-logo-icon" src="${assetUrl('/static/favicon.png')}" alt="" aria-hidden="true">
+            </a>
             ${mediaQueue}
           </div>
           <div class="nav-links">

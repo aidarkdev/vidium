@@ -240,20 +240,45 @@ browserTest(
       const nav = document.createElement('nav');
       nav.className = 'nav';
       nav.innerHTML = `<div class="nav-inner">
-      <div class="nav-brand"><a class="nav-logo" href="/">paguo</a><div class="media-queue-open">○</div></div>
+      <div class="nav-brand"><a class="nav-logo" href="/" aria-label="paguo"><span class="nav-logo-text">paguo</span><img class="nav-logo-icon" src="/static/favicon.png" alt="" aria-hidden="true"></a><div class="media-queue-open">○</div></div>
       <div class="nav-links"></div>
     </div>`;
       nav.querySelector('.nav-links').append(document.querySelector('.nav-controls'));
       document.body.prepend(nav);
     });
-    await page.setViewportSize({ width: 320, height: 800 });
-    assert.equal(
-      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-      true,
-    );
+    for (const width of [320, 375, 400, 401, 520, 768]) {
+      await page.setViewportSize({ width, height: 800 });
+      const layout = await page.evaluate(() => {
+        const brand = document.querySelector('.nav-brand').getBoundingClientRect();
+        const links = document.querySelector('.nav-links').getBoundingClientRect();
+        const controls = document.querySelector('.nav-controls').getBoundingClientRect();
+        return {
+          singleRow: Math.abs(brand.top + brand.height / 2 - (links.top + links.height / 2)) < 2,
+          fits: controls.right <= document.documentElement.clientWidth,
+          iconVisible:
+            getComputedStyle(document.querySelector('.nav-logo-icon')).display !== 'none',
+          textVisible:
+            getComputedStyle(document.querySelector('.nav-logo-text')).display !== 'none',
+          navHeight: document.querySelector('.nav').getBoundingClientRect().height,
+        };
+      });
+      assert.equal(layout.singleRow, true, `header rows at ${width}px`);
+      assert.equal(layout.fits, true, `header controls overflow at ${width}px`);
+      assert.equal(layout.iconVisible, width <= 520);
+      assert.equal(layout.textVisible, width > 520);
+      assert.equal(layout.navHeight, 56);
+    }
     const checkbox = page.locator('[data-action="toggle-politics"]');
     assert.equal(await checkbox.isChecked(), true);
     assert.equal(await page.locator('.nav-politics span').textContent(), 'политика');
+    assert.equal(
+      await page.locator('.nav-controls > :first-child').getAttribute('class'),
+      'nav-edit nav-politics',
+    );
+    assert.equal(
+      await page.locator('.nav-controls > :nth-child(3)').getAttribute('class'),
+      'nav-dropdown',
+    );
     await checkbox.uncheck();
     await page.waitForFunction(
       () => document.querySelector('[data-ref="politicsError"]').textContent === 'Save failed',

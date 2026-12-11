@@ -55,7 +55,14 @@ test('unhandled errors return one 500 and do not rewrite an already-sent respons
 test('GET login and register return uncached HTML pages', async () => {
   const before = h.mutableDatabaseSnapshot();
 
-  const login = h.parseBaked(await h.readHtml(await h.noOrigin('/login')));
+  const loginHtml = await h.readHtml(await h.noOrigin('/login'));
+  assert.match(loginHtml, /<a class="nav-logo" href="\/" aria-label="paguo">/);
+  assert.match(loginHtml, /<span class="nav-logo-text">paguo<\/span>/);
+  assert.match(
+    loginHtml,
+    /<img class="nav-logo-icon" src="\/static\/favicon\.png" alt="" aria-hidden="true">/,
+  );
+  const login = h.parseBaked(loginHtml);
   assert.equal(login['login-page'].action, '/login');
   assert.equal(login['login-page'].error, '');
 
