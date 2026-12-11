@@ -14,6 +14,7 @@ interface FeedCardPagerBakeContext {
   activeTag?: string;
   activeChannelId?: number;
   viewerMode?: ViewerMode;
+  showPolitics?: boolean;
 }
 
 function strings(lang: string): Record<string, string> {
@@ -45,6 +46,7 @@ export function bakeFeedCardPager(ctx: FeedCardPagerBakeContext): {
     pageSize: DEFAULT_VIDEO_PAGE_SIZE,
     tag: activeTag,
     channelId: activeChannelId,
+    showPolitics: ctx.showPolitics,
   };
   const page = ctx.viewerMode === 'guest' ? getGuestVideoPage(query) : getVideoPage(query);
 

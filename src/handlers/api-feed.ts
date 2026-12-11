@@ -48,6 +48,33 @@ export async function handleSidebarMode(req: IncomingMessage, res: ServerRespons
   json(res, 200, { ok: true, mode: data.mode });
 }
 
+export async function handlePoliticsPreference(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const session = requireSessionApi(req, res);
+  if (!session || !checkCsrf(req, res)) return;
+
+  let data: unknown;
+  try {
+    data = JSON.parse(await readBody(req));
+  } catch {
+    return json(res, 400, { error: 'invalid json' });
+  }
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    Object.keys(data).length !== 1 ||
+    typeof (data as { showPolitics?: unknown }).showPolitics !== 'boolean'
+  ) {
+    return json(res, 400, { error: 'invalid request' });
+  }
+  const showPolitics = (data as { showPolitics: boolean }).showPolitics;
+  updateSessionData(session.sid, { ...session.data, showPolitics });
+  json(res, 200, { ok: true, showPolitics });
+}
+
 export function handleStatus(req: IncomingMessage, res: ServerResponse): void {
   const session = getOptionalSession(req);
 
@@ -101,6 +128,7 @@ export function handleFeedCards(req: IncomingMessage, res: ServerResponse): void
     pageSize: DEFAULT_VIDEO_PAGE_SIZE,
     tag: session ? rawTag : normalizeGuestFeedTag(rawTag),
     channelId: Number.isInteger(channelId) && channelId > 0 ? channelId : 0,
+    showPolitics: session?.data.showPolitics !== false,
   };
   const result = session ? getVideoPage(query) : getGuestVideoPage(query);
 

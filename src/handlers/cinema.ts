@@ -31,6 +31,7 @@ export function handleCinema(req: IncomingMessage, res: ServerResponse): void {
     renderCinemaPage({
       lang: session.data.lang ?? config.DEFAULT_LANG,
       isAdmin: session.role === 'admin',
+      showPolitics: session.data.showPolitics,
       page: Number(getQuery(req).page),
     }),
   );
@@ -48,6 +49,7 @@ export function handleCinemaPlayer(
     cinema: true,
     lang: session.data.lang ?? config.DEFAULT_LANG,
     isAdmin: session.role === 'admin',
+    showPolitics: session.data.showPolitics,
     params,
   });
   if (!page) return notFound(res);

@@ -33,6 +33,7 @@ export function handleVideo(
     params,
     isAdmin: session?.role === 'admin',
     isGuest: !session,
+    showPolitics: session?.data.showPolitics,
   });
   if (!page) return notFound(res);
 
@@ -53,6 +54,7 @@ export function handleAudio(
     params,
     isAdmin: session?.role === 'admin',
     isGuest: !session,
+    showPolitics: session?.data.showPolitics,
   });
   if (!page) return notFound(res);
 

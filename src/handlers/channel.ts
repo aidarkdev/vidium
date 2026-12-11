@@ -25,6 +25,7 @@ export function handleChannel(
     params,
     isAdmin: session?.role === 'admin',
     sidebarMode: session?.data.sidebarMode,
+    showPolitics: session?.data.showPolitics,
     page: pageFromQuery(req),
     viewerMode: session ? 'user' : 'guest',
   });

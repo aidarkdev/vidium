@@ -269,6 +269,40 @@ a:hover { text-decoration: underline; }
   line-height: 1;
 }
 
+.nav-reload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
+}
+
+.nav-reload:hover {
+  color: var(--text-primary);
+}
+
+.nav-politics {
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nav-politics-error {
+  color: var(--danger-text);
+  font-size: 0.8rem;
+}
+
+.nav-politics-error:empty {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  .nav-controls .nav-politics {
+    gap: 0.25rem;
+    font-size: 0.85rem;
+  }
+}
+
 .nav-logout {
   background: none;
   border: none;
@@ -1662,4 +1696,25 @@ button.btn-audio:hover {
   display: flex;
   align-items: center;
   gap: 1rem;
+}
+
+@media (max-width: 520px) {
+  :root {
+    --site-nav-height: 6rem;
+  }
+
+  .nav-inner {
+    flex-wrap: wrap;
+    justify-content: center;
+    align-content: center;
+  }
+
+  .nav-links {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .nav-controls {
+    gap: 0.4rem;
+  }
 }

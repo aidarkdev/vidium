@@ -7,6 +7,7 @@ export function renderCinemaPage(ctx: CinemaContext): string {
   return renderPartPage({
     lang: ctx.lang,
     isAdmin: ctx.isAdmin,
+    showPolitics: ctx.showPolitics,
     baked: { [page.id]: page.state },
     body: mountScript('/parts/cinema-page/index.js', page.id),
   });

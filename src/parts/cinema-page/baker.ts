@@ -5,6 +5,7 @@ export interface CinemaContext {
   lang: string;
   isAdmin: boolean;
   page: number;
+  showPolitics?: boolean;
 }
 
 function quote(value: string): string {

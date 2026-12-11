@@ -62,6 +62,7 @@ export interface VideoPageQuery {
   pageSize: number;
   tag?: string;
   channelId?: number;
+  showPolitics?: boolean;
 }
 
 export interface VideoPage {
@@ -94,6 +95,15 @@ const stmtCountAll = db.prepare(`SELECT COUNT(*) AS count FROM videos WHERE is_s
 const stmtGetAllPage = db.prepare(
   `${SEL} WHERE v.is_short = 0 ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`,
 );
+const stmtCountAllWithoutPolitics = db.prepare(`
+  SELECT COUNT(*) AS count FROM videos v
+  WHERE v.is_short = 0 AND NOT EXISTS (
+    SELECT 1 FROM channel_tags ct WHERE ct.channel_id = v.channel_id AND ct.tag = 'политика'
+  )`);
+const stmtGetAllWithoutPoliticsPage = db.prepare(`
+  ${SEL} WHERE v.is_short = 0 AND NOT EXISTS (
+    SELECT 1 FROM channel_tags ct WHERE ct.channel_id = v.channel_id AND ct.tag = 'политика'
+  ) ORDER BY v.date DESC, v.created_at DESC LIMIT ? OFFSET ?`);
 const stmtCountByChannel = db.prepare(
   `SELECT COUNT(*) AS count FROM videos WHERE channel_id = ? AND is_short = 0`,
 );
@@ -398,9 +408,14 @@ export function getVideoPage(query: VideoPageQuery): VideoPage {
     return pageResult(rows, page, pageSize, total);
   }
 
-  total = (stmtCountAll.get() as RawCountRow).count;
+  total = (
+    (query.showPolitics === false ? stmtCountAllWithoutPolitics : stmtCountAll).get() as RawCountRow
+  ).count;
   const page = clampPage(requestedPage, pageSize, total);
-  rows = stmtGetAllPage.all(pageSize, offsetFor(page, pageSize)) as RawRow[];
+  rows = (query.showPolitics === false ? stmtGetAllWithoutPoliticsPage : stmtGetAllPage).all(
+    pageSize,
+    offsetFor(page, pageSize),
+  ) as RawRow[];
   return pageResult(rows, page, pageSize, total);
 }
 

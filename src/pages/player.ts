@@ -7,6 +7,7 @@ interface PlayerRenderContext {
   params: Record<string, string>;
   isAdmin: boolean;
   isGuest?: boolean;
+  showPolitics?: boolean;
   cinema?: boolean;
 }
 
@@ -18,6 +19,7 @@ export function renderPlayerPage(ctx: PlayerRenderContext): string | undefined {
     lang: ctx.lang,
     isAdmin: ctx.isAdmin,
     isGuest: ctx.isGuest ?? false,
+    showPolitics: ctx.showPolitics,
     baked: { [page.id]: page.state },
     body: mountScript('/parts/player-page/index.js', page.id),
   });

@@ -34,6 +34,7 @@ import {
 import { handleDownload, handlePlay } from './handlers/api-media.ts';
 import {
   handleSidebarMode,
+  handlePoliticsPreference,
   handleStatus,
   handleSince,
   handleFeedCards,
@@ -166,6 +167,11 @@ const routes: RouteConfig[] = [
   },
 
   // API
+  {
+    method: 'post',
+    path: '/api/feed/politics',
+    handler: handlePoliticsPreference,
+  },
   {
     method: 'post',
     path: '/api/download',
