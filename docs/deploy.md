@@ -268,16 +268,6 @@ After an authorized production deploy, perform this Cinema smoke test:
 Mocked browser media and Node tests of `X-Accel-Redirect` do not replace these checks.
 No nginx reload is needed unless its configuration actually changes.
 
-## Optional Maintenance Script Copy
-
-This is not an application deploy. If you specifically need `scripts/import-channels.ts` and `scripts/channels.txt` on the VPS for maintenance, copy them separately:
-
-```bash
-rsync -av --chown=root:vidium --chmod=F640 \
-  scripts/import-channels.ts scripts/channels.txt \
-  root@<VPS_IP>:/opt/vidium/scripts/
-```
-
 ## Static-only Deploy
 
 Browser assets (`/engine/`, `/parts/`, `/static/`) are content-hashed at deploy time so nginx can serve them with long-lived immutable caching. The Node server reads `deploy/asset-manifest.json` and emits hashed URLs in HTML.

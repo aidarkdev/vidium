@@ -87,27 +87,7 @@ Open `http://localhost` in your browser. You'll be redirected to `/login`.
 
 ## 5. Add channels
 
-### From the UI
-
-On the feed page, click **"Add channel"**, paste a YouTube channel URL (`https://www.youtube.com/@name`), optionally add comma-separated tags, and submit. The worker starts crawling immediately.
-
-### From the CLI (bulk import)
-
-Create a channels file — one channel per line, tab-separated fields:
-
-```
-# channels.txt
-https://www.youtube.com/@lexfridman	Lex Fridman	podcast,interview
-https://www.youtube.com/@ThePrimeTimeagen/streams	ThePrimeTime	streams,dev
-```
-
-Format: `url<TAB>display name<TAB>tag1,tag2`. Display name and tags are optional.
-
-Run:
-
-```bash
-./runtime/node/bin/node --env-file=.env scripts/import-channels.ts
-```
+On the feed page, click **"Add channel"**, paste a YouTube channel URL (`https://www.youtube.com/@name`), optionally add comma-separated tags, and submit. The worker crawls videos once for each new channel. Use `https://www.youtube.com/@name/streams` when first adding the channel to include streams too.
 
 Watch progress:
 

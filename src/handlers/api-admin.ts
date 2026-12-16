@@ -12,7 +12,7 @@ import {
   enqueue,
   getJobAdminById,
 } from '../lib/queue.ts';
-import { isValidVideoId, CHANNEL_URL_RE, VIDEO_URL_RE } from '../lib/validation.ts';
+import { isValidVideoId, parseChannelUrl, VIDEO_URL_RE } from '../lib/validation.ts';
 import {
   deleteVideoByYoutubeId,
   insertVideos,
@@ -86,11 +86,12 @@ export async function handleAddChannel(req: IncomingMessage, res: ServerResponse
     return json(res, 400, { error: 'invalid json' });
   }
 
-  if (!data.url || !CHANNEL_URL_RE.test(data.url)) {
+  const channel = parseChannelUrl(data.url);
+  if (!channel) {
     return json(res, 400, { error: 'invalid channel URL — use https://www.youtube.com/@name' });
   }
 
-  const name = decodeURIComponent(data.url.match(/youtube\.com\/@([^/?#]+)/)?.[1] ?? '');
+  const { name, tab } = channel;
   const canonicalUrl = `https://www.youtube.com/@${name}`;
   const userTags = normalizeChannelTags(data.tags ?? '');
   const displayName = (data.displayName ?? '').trim();
@@ -99,8 +100,9 @@ export async function handleAddChannel(req: IncomingMessage, res: ServerResponse
   const { id, created } = addChannel(name, canonicalUrl, tags, displayName);
   if (!created) return json(res, 200, { ok: true, status: 'exists' });
 
-  enqueue('crawl_channel', { channelId: id, url: canonicalUrl });
-  if (data.url !== canonicalUrl) enqueue('crawl_channel', { channelId: id, url: data.url });
+  const targets = [canonicalUrl];
+  if (tab === 'streams') targets.push(`${canonicalUrl}/streams`);
+  for (const url of targets) enqueue('crawl_channel', { channelId: id, url });
 
   json(res, 200, { ok: true, status: 'added', channelId: id });
 }

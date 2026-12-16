@@ -23,6 +23,12 @@ case "$*" in
   *) echo "yt-dlp must receive the Node.js runtime" >&2; exit 1 ;;
 esac
 case "$*" in
+  *--playlist-items*)
+    # crawlChannel passes the URL as the final argument.
+    while [ "$#" -gt 1 ]; do shift; done
+    printf '%s\\n' "$1" >> "$MEDIA_DIR/crawl-urls"
+    echo '{"entries":[]}'
+    exit 0 ;;
   *failmeta001*) echo "metadata failed" >&2; exit 1 ;;
 esac
 printf '%s\n' '{"id":"goodmeta001","title":"Fake metadata title","upload_date":"20260815","duration":321}'

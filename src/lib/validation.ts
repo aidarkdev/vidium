@@ -8,8 +8,25 @@ export const UID_RE = /^[A-Za-z0-9_-]{16,22}$/;
 export function isValidUid(id: unknown): id is string {
   return typeof id === 'string' && UID_RE.test(id);
 }
-export const CHANNEL_URL_RE =
-  /^https?:\/\/(www\.)?youtube\.com\/@[^/?#]+(\/(videos|streams|shorts|playlists|featured))?\/?$/;
+
+const CHANNEL_URL_RE =
+  /^https?:\/\/(?:www\.)?youtube\.com\/@([^/?#]+)(?:\/(videos|streams|shorts|playlists|featured))?\/?$/;
+
+export function parseChannelUrl(url: unknown) {
+  if (typeof url !== 'string') return null;
+  const match = CHANNEL_URL_RE.exec(url);
+  if (!match) return null;
+
+  try {
+    const name = decodeURIComponent(match[1]);
+    if (/[/\\?#\s\p{Cc}]/u.test(name)) return null;
+    return { name, tab: match[2] };
+  } catch (error) {
+    if (error instanceof URIError) return null;
+    throw error;
+  }
+}
+
 export const VIDEO_URL_RE =
   /^https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})(?:[/?#&].*)?$/;
 
