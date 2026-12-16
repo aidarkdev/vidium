@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createHttpHarness } from './http-test-helpers.mjs';
@@ -145,6 +145,81 @@ test('admin HTML authorization redirects guests, forbids users, and renders for 
   assert.ok(baked['admin-page']);
   assert.equal(baked['nav-controls'].isAdmin, true);
   assert.deepEqual(h.mutableDatabaseSnapshot(), before);
+});
+
+function channelRequest() {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  return async (url, status = 200) =>
+    h.readJson(
+      await h.sameOrigin('/api/channel', { method: 'POST', cookie, json: { url } }),
+      status,
+    );
+}
+
+for (const [input, name, streams] of [
+  ['https://www.youtube.com/@example/videos', 'example'],
+  ['http://youtube.com/@example/videos/', 'example'],
+  ['https://www.youtube.com/@Канал', 'Канал'],
+  [`http://youtube.com/@${encodeURIComponent('Канал')}/`, 'Канал'],
+  ['https://www.youtube.com/@example/streams', 'example', true],
+  [`http://youtube.com/@${encodeURIComponent('Канал')}/streams/`, 'Канал', true],
+  ['https://youtube.com/@example/shorts/', 'example'],
+  ['https://www.youtube.com/@example/playlists', 'example'],
+  ['https://youtube.com/@example/featured/', 'example'],
+]) {
+  test(`initial crawl for ${input}`, async () => {
+    const { crawlChannel } = await import('../../src/lib/ytdlp.ts');
+    const add = channelRequest();
+    const root = `https://www.youtube.com/@${name}`;
+    const response = await add(input);
+    const { channelId } = response;
+    assert.deepEqual(response, { ok: true, status: 'added', channelId });
+    assert.equal(h.db.prepare('SELECT url FROM channels WHERE id = ?').get(channelId).url, root);
+
+    const jobs = h.db.prepare('SELECT type, status, payload FROM jobs ORDER BY id').all();
+    const targets = streams ? [root, `${root}/streams`] : [root];
+    assert.equal(jobs.length, targets.length);
+    const log = join(h.mediaDirectory, 'crawl-urls');
+    await writeFile(log, '');
+    for (const [index, job] of jobs.entries()) {
+      assert.equal(job.type, 'crawl_channel');
+      assert.equal(job.status, 'pending');
+      const payload = JSON.parse(job.payload);
+      assert.deepEqual(payload, { channelId, url: targets[index] });
+      await crawlChannel(payload.url, 1, 1);
+    }
+    assert.deepEqual(
+      (await readFile(log, 'utf8')).trimEnd().split('\n'),
+      streams ? [`${root}/videos`, `${root}/streams`] : [`${root}/videos`],
+    );
+  });
+}
+
+test('adding an existing channel in another form leaves its queue intact', async () => {
+  const add = channelRequest();
+  assert.equal((await add('https://www.youtube.com/@Канал')).status, 'added');
+  const before = h.mutableDatabaseSnapshot();
+  for (const tab of ['', '/streams', '/videos', '/shorts', '/playlists', '/featured']) {
+    const url = `http://youtube.com/@${encodeURIComponent('Канал')}${tab}/`;
+    assert.deepEqual(await add(url), { ok: true, status: 'exists' });
+    assert.deepEqual(h.mutableDatabaseSnapshot(), before);
+  }
+});
+
+test('invalid channel URLs are rejected before creating channels or jobs', async () => {
+  const add = channelRequest();
+  const before = h.mutableDatabaseSnapshot();
+  for (const url of [
+    'https://youtube.com.example.org/@example',
+    'https://youtube.com/@',
+    'https://youtube.com/@example/unknown',
+    ...['%', '%ZZ', '%D0', '%2F', '%3F', '%23'].map((suffix) => `https://youtube.com/@a${suffix}`),
+  ]) {
+    assert.deepEqual(await add(url, 400), {
+      error: 'invalid channel URL — use https://www.youtube.com/@name',
+    });
+    assert.deepEqual(h.mutableDatabaseSnapshot(), before, url);
+  }
 });
 
 test('admin creates a channel and mutates its display, tags, download, guest, and RSS flags', async () => {
