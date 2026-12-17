@@ -39,8 +39,8 @@ import {
   updateLastCrawled,
 } from './lib/channel.ts';
 import { processWorkerJob } from './worker-jobs.ts';
-import { pollRss } from './worker-rss.ts';
-import { pollShorts } from './worker-shorts.ts';
+import { pollRss } from './catalog/rss-reader.ts';
+import { pollShorts } from './catalog/shorts-cleaner.ts';
 import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 export type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 

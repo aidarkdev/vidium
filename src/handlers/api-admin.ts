@@ -2,6 +2,8 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { unlink } from 'node:fs/promises';
+import { addChannel } from '../catalog/add-channel.ts';
+import { addVideo } from '../catalog/add-video.ts';
 import { config } from '../config.ts';
 import { checkCsrf, json, readBody, requireAdminApi } from '../lib/http.ts';
 import { setUserRole, type UserRole } from '../lib/auth/auth.ts';
@@ -9,22 +11,18 @@ import {
   deleteDownloadJobsByYoutubeId,
   deleteJobById,
   deleteJobsByYoutubeId,
-  enqueue,
   getJobAdminById,
 } from '../lib/queue.ts';
 import { isValidVideoId, parseChannelUrl, VIDEO_URL_RE } from '../lib/validation.ts';
 import {
   deleteVideoByYoutubeId,
-  insertVideos,
   setAudioStatus,
   setMediaStatusesNone,
   setVideoStatus,
-  videoExists,
 } from '../lib/video-mutations.ts';
 import { getVideoByYoutubeId } from '../lib/video-queries.ts';
 import {
   MANUAL_CHANNEL_ID,
-  addChannel,
   deleteTag,
   moveChannel as moveChannelOrder,
   moveTag as moveTagOrder,
@@ -35,7 +33,6 @@ import {
   setChannelRssEnabled,
   setChannelTags,
 } from '../lib/channel.ts';
-import { fetchMeta } from '../infrastructure/ytdlp.ts';
 import { setShortsCleanerEnabled } from '../lib/shorts-cleaner.ts';
 
 export async function handleSetShortsCleaner(
@@ -91,20 +88,8 @@ export async function handleAddChannel(req: IncomingMessage, res: ServerResponse
     return json(res, 400, { error: 'invalid channel URL — use https://www.youtube.com/@name' });
   }
 
-  const { name, tab } = channel;
-  const canonicalUrl = `https://www.youtube.com/@${name}`;
-  const userTags = normalizeChannelTags(data.tags ?? '');
-  const displayName = (data.displayName ?? '').trim();
-  const tags = userTags.join(',');
-
-  const { id, created } = addChannel(name, canonicalUrl, tags, displayName);
-  if (!created) return json(res, 200, { ok: true, status: 'exists' });
-
-  const targets = [canonicalUrl];
-  if (tab === 'streams') targets.push(`${canonicalUrl}/streams`);
-  for (const url of targets) enqueue('crawl_channel', { channelId: id, url });
-
-  json(res, 200, { ok: true, status: 'added', channelId: id });
+  const result = addChannel(channel, data.tags ?? '', data.displayName ?? '');
+  json(res, 200, { ok: true, ...result });
 }
 
 export async function handleAddVideo(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -122,23 +107,12 @@ export async function handleAddVideo(req: IncomingMessage, res: ServerResponse):
   if (!match) return json(res, 400, { error: 'invalid YouTube video URL' });
 
   const youtubeId = match[1];
-  if (videoExists(youtubeId)) return json(res, 200, { ok: true, status: 'exists' });
-
-  let meta: { title: string; date: string; duration: number };
-  try {
-    meta = await fetchMeta(youtubeId);
-  } catch {
+  const status = await addVideo(youtubeId);
+  if (status === 'metadata_failed') {
     return json(res, 502, { error: 'failed to fetch video metadata' });
   }
-
-  const inserted = insertVideos(
-    [{ youtubeId, title: meta.title, date: meta.date, duration: meta.duration }],
-    MANUAL_CHANNEL_ID,
-    'manual',
-  );
-  if (inserted.length) enqueue('download_thumbnail', { youtubeId });
-
-  json(res, 200, { ok: true, status: 'added', youtubeId });
+  if (status === 'exists') return json(res, 200, { ok: true, status });
+  json(res, 200, { ok: true, status, youtubeId });
 }
 
 export async function handleSetChannelDisplayName(

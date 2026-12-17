@@ -153,9 +153,11 @@ function createFakeDependencies(overrides = {}) {
     setDurationIfZero(youtubeId, duration) {
       calls.duration.push({ youtubeId, duration });
     },
-    insertVideos(entries, channelId, sourceType) {
+    insertVideos(entries, channelId, sourceType, beforeCommit) {
       calls.insertVideos.push({ entries, channelId, sourceType });
-      return entries.map((entry) => entry.youtubeId);
+      const inserted = entries.map((entry) => entry.youtubeId);
+      beforeCommit(inserted);
+      return inserted;
     },
     setVideoChapters(youtubeId, chapters) {
       calls.chapters.push({ youtubeId, chapters });
@@ -471,8 +473,9 @@ test('crawl inserts new videos and creates thumbnail and enabled auto-download j
       fake.calls.crawlChannel.push({ url, start, end });
       return { channelYoutubeId: 'UC_NEW_ID', entries };
     },
-    insertVideos(receivedEntries, channelId, sourceType) {
+    insertVideos(receivedEntries, channelId, sourceType, beforeCommit) {
       fake.calls.insertVideos.push({ entries: receivedEntries, channelId, sourceType });
+      beforeCommit(['newvideo001']);
       return ['newvideo001'];
     },
     getChannelById(channelId) {

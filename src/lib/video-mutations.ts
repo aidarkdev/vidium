@@ -54,6 +54,7 @@ export function insertVideos(
   entries: VideoEntry[],
   channelId: number,
   sourceType: string,
+  beforeCommit?: (inserted: readonly string[]) => undefined,
 ): string[] {
   const insertedYoutubeIds: string[] = [];
   db.exec('BEGIN');
@@ -78,6 +79,7 @@ export function insertVideos(
         uid = generateVideoUid();
       }
     }
+    beforeCommit?.(insertedYoutubeIds);
     db.exec('COMMIT');
     return insertedYoutubeIds;
   } catch (err) {

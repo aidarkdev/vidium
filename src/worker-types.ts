@@ -1,5 +1,6 @@
 import type { DeletedFile } from './lib/disk.ts';
 import type { JobType } from './lib/queue.ts';
+import type { insertVideos } from './lib/video-mutations.ts';
 import type { VideoChapter, VideoEntry } from './lib/video-queries.ts';
 
 export type WorkerJob = {
@@ -54,7 +55,7 @@ export interface WorkerRuntimeDependencies {
   setVideoStatus(youtubeId: string, status: string): void;
   setAudioStatus(youtubeId: string, status: string): void;
   setDurationIfZero(youtubeId: string, duration: number): void;
-  insertVideos(entries: VideoEntry[], channelId: number, sourceType: string): string[];
+  insertVideos: typeof insertVideos;
   setVideoChapters(youtubeId: string, chapters: VideoChapter[]): void;
   getChannelById(channelId: number): ChannelDownloadSettings | undefined;
   getRssChannels(): RssChannel[];
