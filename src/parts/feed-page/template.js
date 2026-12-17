@@ -1,7 +1,5 @@
 import { escape as htmlEscape } from '../../engine/core.js';
 
-const pendingStatuses = new Set(['queued', 'downloading']);
-
 function formatDate(iso) {
   if (!iso || iso.length < 10) return htmlEscape(iso);
   const [y, m, d] = iso.slice(0, 10).split('-');
@@ -25,13 +23,24 @@ function actionButton(id, type, status, strings) {
     return `<a class="btn btn-${type}" href="${href}">${htmlEscape(label)}</a>`;
   }
 
-  if (pendingStatuses.has(status)) {
-    const label = status === 'queued' ? strings.queued : strings.downloading;
+  if (status === 'downloading') {
     return `<span
       class="btn btn-${type} btn-pending"
       data-id="${htmlEscape(id)}"
       data-type="${type}"
-    >${htmlEscape(label)}</span>`;
+    >${htmlEscape(strings.downloading)}</span>`;
+  }
+
+  if (status === 'queued') {
+    const hint = htmlEscape(type === 'video' ? strings.promoteVideo : strings.promoteAudio);
+    return `<button type="button"
+      class="btn btn-${type} btn-queued"
+      data-action="download"
+      data-id="${htmlEscape(id)}"
+      data-type="${type}"
+      title="${hint}"
+      aria-label="${htmlEscape(strings.queued)}: ${hint}"
+    >${htmlEscape(strings.queued)} ↑</button>`;
   }
 
   const label = type === 'video' ? strings.downloadVideo : strings.downloadAudio;
