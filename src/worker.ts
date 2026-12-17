@@ -116,6 +116,13 @@ export function createWorkerRuntime(
   const activeDownloads = new Map<number, string>();
   const intervalIds: unknown[] = [];
 
+  function isDownloadActive(youtubeId: string): boolean {
+    for (const id of activeDownloads.values()) {
+      if (id === youtubeId) return true;
+    }
+    return false;
+  }
+
   async function runNextJob(): Promise<boolean> {
     if (stopping) return false;
     const job = dependencies.take();
@@ -172,7 +179,7 @@ export function createWorkerRuntime(
 
   function startShortsPoll(): Promise<void> | undefined {
     if (stopping || activeShortsPoll) return activeShortsPoll;
-    activeShortsPoll = pollShorts(dependencies, () => stopping)
+    activeShortsPoll = pollShorts(dependencies, () => stopping, isDownloadActive)
       .catch((err) => dependencies.error('Shorts cleaner failed:', err))
       .finally(() => {
         activeShortsPoll = undefined;
@@ -196,7 +203,7 @@ export function createWorkerRuntime(
           .checkDisk(({ youtubeId, type }: DeletedFile) => {
             if (type === 'video') dependencies.setVideoStatus(youtubeId, 'none');
             else dependencies.setAudioStatus(youtubeId, 'none');
-          }, activeDownloads.values())
+          }, isDownloadActive)
           .catch((err) => dependencies.error(err));
       }, DISK_CHECK_INTERVAL_MS),
     );

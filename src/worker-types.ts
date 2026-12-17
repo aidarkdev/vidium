@@ -37,11 +37,12 @@ export interface WorkerRuntimeDependencies extends DownloadDependencies {
     ids: Set<string>,
     stillEnabled: () => boolean,
     onError: (...args: unknown[]) => void,
+    isDownloadActive: (youtubeId: string) => boolean,
   ): Promise<Set<string>>;
   finishShortCleanup(ids: Set<string>): void;
   checkDisk(
     onDeleted: (file: DeletedFile) => void,
-    activeDownloads: Iterable<string>,
+    isDownloadActive: (youtubeId: string) => boolean,
   ): Promise<void>;
   purgeExpired(): void;
   insertVideos: typeof insertVideos;

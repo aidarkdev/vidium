@@ -33,7 +33,9 @@ const { db } = await import('../../src/lib/db.ts');
 const { createWorkerRuntime } = await import('../../src/worker.ts');
 const queue = await import('../../src/lib/queue.ts');
 const { checkDisk } = await import('../../src/lib/disk.ts');
-const { markShorts, setShortsCleanerEnabled } = await import('../../src/lib/shorts-cleaner.ts');
+const shorts = await import('../../src/lib/shorts-cleaner.ts');
+const { markShorts, setShortsCleanerEnabled } = shorts;
+const { setVideoStatus } = await import('../../src/lib/video-mutations.ts');
 
 function deferred() {
   let resolve;
@@ -341,6 +343,52 @@ test('late downloads of old Shorts are discarded without blocking a crawl or nor
   const normal = queue.take();
   queue.fail(normal.id, 'temporary');
   assert.equal(queue.take().id, normal.id);
+});
+
+test('Shorts cleanup waits for an active download even after admin deletes its job', async (t) => {
+  const youtubeId = 'short000014';
+  t.after(() => {
+    setShortsCleanerEnabled(false);
+    db.exec('DELETE FROM jobs; DELETE FROM videos');
+  });
+  db.prepare('INSERT INTO videos (channel_id, uid, youtube_id) VALUES (1, ?, ?)').run(
+    'shortuid00000014',
+    youtubeId,
+  );
+  const status = () =>
+    db.prepare('SELECT video_status FROM videos WHERE youtube_id = ?').get(youtubeId).video_status;
+  const files = [
+    'videos/short000014.mp4',
+    'videos/short000014.mp4.part',
+    'audio/short000014.m4a.remux',
+    'thumbs/short000014.jpg',
+  ].map((name) => join(temporaryDirectory, name));
+  for (const file of files) await writeFile(file, 'media');
+  const download = deferred();
+  const fake = createFakeDependencies({
+    ...queue,
+    ...shorts,
+    setVideoStatus,
+    downloadVideo: () => download.promise,
+  });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  setShortsCleanerEnabled(true);
+  queue.enqueue('download_video', { youtubeId });
+  const running = runtime.runNextJob();
+  queue.deleteJobById(queue.getRecentJobs()[0].id);
+  markShorts(1, [youtubeId]);
+  assert.ok(shorts.prepareShortCleanup().has(youtubeId));
+  await runtime.startShortsPoll();
+  assert.equal(status(), 'downloading');
+  for (const file of files) assert.ok(fs.existsSync(file));
+
+  download.resolve(1);
+  await running;
+  assert.equal(status(), 'ready');
+  await runtime.startShortsPoll();
+  assert.equal(status(), 'none');
+  for (const file of files) assert.ok(!fs.existsSync(file));
+  assert.deepEqual(fake.calls.error, []);
 });
 
 test('Shorts pass is independent, non-overlapping, pauses in-flight marks and resumes cleanup', async () => {

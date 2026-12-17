@@ -25,14 +25,14 @@ interface FileEntry extends DeletedFile {
   temporary: boolean;
 }
 
-function collectFiles(type: MediaType, protectedIds: Set<string>): FileEntry[] {
+function collectFiles(type: MediaType, isProtected: (id: string) => boolean): FileEntry[] {
   const dir = join(config.MEDIA_DIR, type === 'video' ? 'videos' : 'audio');
   const extension = type === 'video' ? '.mp4' : '.m4a';
   const files: FileEntry[] = [];
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
   for (const name of readdirSync(dir)) {
     const youtubeId = name.split('.', 1)[0];
-    if (!isValidVideoId(youtubeId) || protectedIds.has(youtubeId)) continue;
+    if (!isValidVideoId(youtubeId) || isProtected(youtubeId)) continue;
     const temporary = name !== youtubeId + extension;
     if (temporary && !/\.(?:part(?:-Frag\d+)?|ytdl|remux)$/.test(name)) continue;
     const path = join(dir, name);
@@ -49,12 +49,16 @@ export interface DeletedFile {
   type: MediaType;
 }
 
-function cleanup(onDeleted: (file: DeletedFile) => void, activeDownloads: Iterable<string>): void {
-  const protectedIds = new Set(activeDownloads);
+function cleanup(
+  onDeleted: (file: DeletedFile) => void,
+  isDownloadActive: (id: string) => boolean,
+): void {
+  const protectedIds = new Set<string>();
   for (const row of protectedDownloads.all()) {
     if (isValidVideoId(row.youtubeId)) protectedIds.add(row.youtubeId);
   }
-  const files = [...collectFiles('video', protectedIds), ...collectFiles('audio', protectedIds)];
+  const isProtected = (id: string) => protectedIds.has(id) || isDownloadActive(id);
+  const files = [...collectFiles('video', isProtected), ...collectFiles('audio', isProtected)];
   // Reclaim abandoned work before evicting ready media.
   files.sort((a, b) => Number(b.temporary) - Number(a.temporary) || a.mtimeMs - b.mtimeMs);
 
@@ -79,12 +83,12 @@ function cleanup(onDeleted: (file: DeletedFile) => void, activeDownloads: Iterab
 
 export async function checkDisk(
   onDeleted: (file: DeletedFile) => void,
-  activeDownloads: Iterable<string> = [],
+  isDownloadActive: (id: string) => boolean = () => false,
 ): Promise<void> {
   const usage = getDiskUsageRatio();
   if (usage === undefined) return;
   if (usage >= config.DISK_HIGH_WATERMARK) {
     console.log(`disk usage ${Math.round(usage * 100)}% — starting cleanup`);
-    cleanup(onDeleted, activeDownloads);
+    cleanup(onDeleted, isDownloadActive);
   }
 }
