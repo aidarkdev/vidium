@@ -25,7 +25,7 @@ const { isValidRegistrationCredentials } = await import('../../src/lib/auth/auth
 const { checkRegistrationRateLimit, isLoginRateLimited, recordLoginFailure, resetLoginRateLimit } =
   await import('../../src/lib/auth/ratelimit.ts');
 const { getPlayCountByUid, recordPlayEvent } = await import('../../src/lib/play-stats.ts');
-const { resetStale } = await import('../../src/lib/queue.ts');
+const { resetStale } = await import('../../src/queue/repository.ts');
 
 test('only local nginx may supply X-Real-IP', () => {
   const proxied = {

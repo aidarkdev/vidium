@@ -31,7 +31,7 @@ Object.assign(process.env, {
 
 const { db } = await import('../../src/lib/db.ts');
 const { createWorkerRuntime } = await import('../../src/worker.ts');
-const queue = await import('../../src/lib/queue.ts');
+const queue = await import('../../src/queue/repository.ts');
 const { checkDisk } = await import('../../src/lib/disk.ts');
 const shorts = await import('../../src/lib/shorts-cleaner.ts');
 const { markShorts, setShortsCleanerEnabled } = shorts;

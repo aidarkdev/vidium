@@ -3,10 +3,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { checkCsrf, getOptionalSession, json, readBody } from '../lib/http.ts';
 import { getTrustedClientIp } from '../lib/client-ip.ts';
-import { enqueue } from '../lib/queue.ts';
+import { requestMedia } from '../queue/repository.ts';
 import { isValidUid } from '../lib/validation.ts';
 import { getVideoByUid } from '../lib/video-queries.ts';
-import { setAudioStatus, setVideoStatus } from '../lib/video-mutations.ts';
 import { canGuestAccessVideo, getGuestVisibleVideo } from '../lib/guest-access.ts';
 import { recordPlayEvent } from '../lib/play-stats.ts';
 
@@ -28,18 +27,9 @@ export async function handleDownload(req: IncomingMessage, res: ServerResponse):
   const video = session ? getVideoByUid(data.uid) : getGuestVisibleVideo(data.uid);
   if (!video) return json(res, 404, { error: 'not found' });
 
-  const currentStatus = data.type === 'video' ? video.videoStatus : video.audioStatus;
-  if (!['none', 'expired'].includes(currentStatus)) {
-    return json(res, 200, { ok: true, status: currentStatus });
-  }
-
-  const jobType = data.type === 'video' ? 'download_video' : 'download_audio';
-
-  if (data.type === 'video') setVideoStatus(video.youtubeId, 'queued');
-  else setAudioStatus(video.youtubeId, 'queued');
-  enqueue(jobType, { youtubeId: video.youtubeId });
-
-  json(res, 200, { ok: true, status: 'queued' });
+  const status = requestMedia(video.youtubeId, data.type);
+  if (!status) return json(res, 404, { error: 'not found' });
+  json(res, 200, { ok: true, status });
 }
 
 export async function handlePlay(req: IncomingMessage, res: ServerResponse): Promise<void> {

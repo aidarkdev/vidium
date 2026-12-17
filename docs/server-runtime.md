@@ -214,13 +214,26 @@ API requests are proxied to Node. API handlers may read JSON bodies, perform CSR
 
 Examples:
 
-- `POST /api/download` accepts `{ uid, type }`, resolves the internal `youtube_id`, and queues only media in `none` or `expired` status. Requests for media already queued, downloading, or ready return the current status without creating another job. Guests and authenticated users may request video or audio; guest requests are limited to guest-visible channels.
+- `POST /api/download` accepts `{ uid, type }`, resolves the internal `youtube_id`, and queues only media in `none` or `expired` status. Guests and authenticated users may request video or audio; guest requests are limited to guest-visible channels. A manual request promotes an existing pending job of the same kind and YouTube ID, including a pending retry, without adding a duplicate. The worker retains ownership of processing jobs. Lookup, promotion or insertion and the corresponding status write share a short SQLite write transaction.
 - `POST /api/sidebar/mode` stores the feed sidebar mode in session data.
 - `GET /api/status?ids=...` returns current DB media statuses for polling (comma-separated public `uid`s).
 - `GET /api/since?...` returns new videos since a timestamp for feed updates.
 - `GET /api/feed/cards?...` returns one paginated card collection page for feed controls.
 - `POST /api/channel/rss-enabled` stores whether the worker should include a channel in periodic RSS polling. Initial explicit channel crawling is unaffected.
 - `POST /api/admin/shorts-cleaner` accepts only `{ "enabled": true|false }` from an admin with same-origin CSRF validation. The global checkbox on `/admin` controls an independent, default-off worker cleaner; it does not change mixed channel RSS discovery or restore previously hidden videos.
+
+## Queue scheduling
+
+The worker still runs one job at a time. Manual video and audio downloads have priority
+10. Existing jobs, crawls, thumbnails and automatic downloads start at 0. Within each
+priority, the oldest `created_at` then lowest `id` starts first. After five consecutive
+high-priority starts the worker prefers one ordinary job. If none is waiting it keeps
+serving high-priority jobs and checks again before each start. Retries count as starts;
+discarded Shorts do not. Restart clears the in-memory counter, preserving job priorities.
+
+`src/queue/repository.ts` also supports separate catalog, media and thumbnail claims
+for future consumers. The sequential selector excludes the reserved `fetch_metadata`
+type. This release does not enqueue it; `POST /api/video` remains synchronous.
 
 ## Optional YouTube Shorts cleaner
 

@@ -6,7 +6,14 @@
  */
 
 import { config } from './config.ts';
-import { enqueue, take, complete, fail, resetStale, cancelPendingShorts } from './lib/queue.ts';
+import {
+  enqueue,
+  take,
+  complete,
+  fail,
+  resetStale,
+  cancelPendingShorts,
+} from './queue/repository.ts';
 import {
   downloadVideo,
   downloadAudio,
@@ -132,6 +139,8 @@ export function createWorkerRuntime(
       const data = parseJobPayload(job.payload);
       if (job.type === 'crawl_channel') {
         await runChannelCrawl(dependencies, data);
+      } else if (job.type === 'fetch_metadata') {
+        throw new Error('unsupported catalog job');
       } else {
         activeDownloads.set(job.id, data?.youtubeId);
         await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
