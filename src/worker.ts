@@ -112,6 +112,8 @@ export function createWorkerRuntime(
   let activeJobDrain: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;
   let activeShortsPoll: Promise<void> | undefined;
+  // An admin can delete a queue row while its download is still running.
+  const activeDownloads = new Map<number, string>();
   const intervalIds: unknown[] = [];
 
   async function runNextJob(): Promise<boolean> {
@@ -124,6 +126,7 @@ export function createWorkerRuntime(
       if (job.type === 'crawl_channel') {
         await runChannelCrawl(dependencies, data);
       } else {
+        activeDownloads.set(job.id, data?.youtubeId);
         await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
       }
       dependencies.complete(job.id);
@@ -131,6 +134,8 @@ export function createWorkerRuntime(
       const msg = err instanceof Error ? err.message : String(err);
       dependencies.fail(job.id, msg);
       dependencies.error(`job ${job.id} (${job.type}) failed:`, msg);
+    } finally {
+      activeDownloads.delete(job.id);
     }
     return true;
   }
@@ -191,7 +196,7 @@ export function createWorkerRuntime(
           .checkDisk(({ youtubeId, type }: DeletedFile) => {
             if (type === 'video') dependencies.setVideoStatus(youtubeId, 'none');
             else dependencies.setAudioStatus(youtubeId, 'none');
-          })
+          }, activeDownloads.values())
           .catch((err) => dependencies.error(err));
       }, DISK_CHECK_INTERVAL_MS),
     );

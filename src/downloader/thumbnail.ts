@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
 
 export interface ThumbnailDependencies {
@@ -9,7 +9,8 @@ export interface ThumbnailDependencies {
 
 export async function runThumbnailDownload(dependencies: ThumbnailDependencies, youtubeId: string) {
   const destination = `${dependencies.mediaDir}/thumbs/${youtubeId}.jpg`;
-  if (existsSync(destination)) return;
+  const file = lstatSync(destination, { throwIfNoEntry: false });
+  if (file?.isFile() && file.size > 0) return;
 
   const url = `https://i.ytimg.com/vi/${youtubeId}/mqdefault.jpg`;
   let response: FetchResponse;

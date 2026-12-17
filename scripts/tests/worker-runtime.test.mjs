@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -30,6 +32,7 @@ Object.assign(process.env, {
 const { db } = await import('../../src/lib/db.ts');
 const { createWorkerRuntime } = await import('../../src/worker.ts');
 const queue = await import('../../src/lib/queue.ts');
+const { checkDisk } = await import('../../src/lib/disk.ts');
 const { markShorts, setShortsCleanerEnabled } = await import('../../src/lib/shorts-cleaner.ts');
 
 function deferred() {
@@ -696,6 +699,74 @@ test('disk and session timers perform only their corresponding maintenance work'
   assert.equal(fake.calls.purgeExpired, 1);
   assert.equal(fake.calls.checkDisk, 1);
   await runtime.stop('test');
+});
+
+test('disk pressure protects running and resumable files and evicts orphaned work first', async (t) => {
+  const mediaDir = process.env.MEDIA_DIR;
+  const videos = join(mediaDir, 'videos');
+  const audio = join(mediaDir, 'audio');
+  await mkdir(videos, { recursive: true });
+  await mkdir(audio, { recursive: true });
+  const orphan = join(videos, 'orphan00001.mp4.part');
+  let pressure = false;
+  t.mock.method(fs, 'statfsSync', () => ({
+    blocks: 100,
+    bsize: 4096,
+    bavail: pressure || fs.existsSync(orphan) ? 1 : 50,
+  }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    db.exec('DELETE FROM jobs');
+  });
+  const download = deferred();
+  const fake = createFakeDependencies({
+    ...queue,
+    mediaDir,
+    checkDisk,
+    downloadAudio: () => download.promise,
+  });
+  queue.enqueue('download_audio', { youtubeId: 'active00001' });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  const [job] = queue.getRecentJobs();
+  assert.equal(job.status, 'processing');
+  queue.deleteJobById(job.id);
+  queue.enqueue('download_video', { youtubeId: 'active00002' });
+  queue.take();
+  queue.enqueue('download_video', { youtubeId: 'queued00001' });
+  for (const name of [
+    'active00001.m4a',
+    'active00001.m4a.abc.remux',
+    'orphan00001.m4a.abc.remux',
+  ]) {
+    await writeFile(join(audio, name), 'audio');
+  }
+  const protectedFiles = ['active00002.mp4', 'active00002.mp4.part', 'queued00001.mp4.part'];
+  for (const name of [...protectedFiles, 'orphan00001.mp4.part', 'cached00001.mp4']) {
+    await writeFile(join(videos, name), 'video');
+  }
+  const timer = fake.intervals.find((timer) => timer.timeout === 5 * 60 * 1000);
+  timer.handler();
+  assert.deepEqual((await readdir(audio)).sort(), ['active00001.m4a', 'active00001.m4a.abc.remux']);
+  assert.deepEqual((await readdir(videos)).sort(), [...protectedFiles, 'cached00001.mp4'].sort());
+  assert.deepEqual(fake.calls.videoStatus, []);
+  pressure = true;
+  timer.handler();
+  assert.deepEqual((await readdir(videos)).sort(), protectedFiles);
+  assert.deepEqual(fake.calls.videoStatus, [{ youtubeId: 'cached00001', status: 'none' }]);
+  assert.deepEqual(fake.calls.audioStatus, [{ youtubeId: 'active00001', status: 'downloading' }]);
+  const stopping = runtime.stop('SIGTERM');
+  download.resolve(1);
+  await stopping;
+  assert.deepEqual(fake.calls.error, []);
+  assert.equal(fake.calls.audioStatus.at(-1).status, 'ready');
+
+  const deleted = [];
+  await checkDisk((file) => deleted.push(file));
+  assert.deepEqual(deleted, [{ youtubeId: 'active00001', type: 'audio' }]);
+  assert.deepEqual(await readdir(audio), []);
 });
 
 test('active download blocks another drain but not periodic work', async () => {

@@ -3,29 +3,43 @@
  * when usage exceeds the high watermark.
  */
 
-import { readdirSync, statSync, unlinkSync } from 'node:fs';
-import { join, basename, extname, dirname } from 'node:path';
+import { lstatSync, readdirSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { config } from '../config.ts';
+import { db } from './db.ts';
 import { getDiskUsageRatio } from './disk-status.ts';
+import { isValidVideoId } from './validation.ts';
 
 // ── Cleanup ───────────────────────────────────────────────────────────────────
 
-interface FileEntry {
+// Pending jobs may resume yt-dlp partials or retry remuxing an existing M4A.
+const protectedDownloads = db.prepare(`
+  SELECT CASE WHEN json_valid(payload) THEN json_extract(payload, '$.youtubeId') END AS youtubeId
+  FROM jobs WHERE status IN ('pending', 'processing')
+    AND type IN ('download_video', 'download_audio')
+`);
+
+interface FileEntry extends DeletedFile {
   path: string;
   mtimeMs: number;
+  temporary: boolean;
 }
 
-function collectFiles(dir: string): FileEntry[] {
-  try {
-    return readdirSync(dir)
-      .map((name) => {
-        const path = join(dir, name);
-        return { path, mtimeMs: statSync(path).mtimeMs };
-      })
-      .sort((a, b) => a.mtimeMs - b.mtimeMs);
-  } catch {
-    return [];
+function collectFiles(type: MediaType, protectedIds: Set<string>): FileEntry[] {
+  const dir = join(config.MEDIA_DIR, type === 'video' ? 'videos' : 'audio');
+  const extension = type === 'video' ? '.mp4' : '.m4a';
+  const files: FileEntry[] = [];
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
+  for (const name of readdirSync(dir)) {
+    const youtubeId = name.split('.', 1)[0];
+    if (!isValidVideoId(youtubeId) || protectedIds.has(youtubeId)) continue;
+    const temporary = name !== youtubeId + extension;
+    if (temporary && !/\.(?:part(?:-Frag\d+)?|ytdl|remux)$/.test(name)) continue;
+    const path = join(dir, name);
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (file?.isFile()) files.push({ path, mtimeMs: file.mtimeMs, youtubeId, type, temporary });
   }
+  return files;
 }
 
 export type MediaType = 'video' | 'audio';
@@ -35,41 +49,42 @@ export interface DeletedFile {
   type: MediaType;
 }
 
-function getDiskUsage(): number | undefined {
-  return getDiskUsageRatio();
-}
-
-async function cleanup(onDeleted: (file: DeletedFile) => void): Promise<void> {
-  const dirs = ['videos', 'audio'].map((d) => join(config.MEDIA_DIR, d));
-  let files: FileEntry[] = [];
-  for (const dir of dirs) {
-    files = files.concat(collectFiles(dir));
+function cleanup(onDeleted: (file: DeletedFile) => void, activeDownloads: Iterable<string>): void {
+  const protectedIds = new Set(activeDownloads);
+  for (const row of protectedDownloads.all()) {
+    if (isValidVideoId(row.youtubeId)) protectedIds.add(row.youtubeId);
   }
-  files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  const files = [...collectFiles('video', protectedIds), ...collectFiles('audio', protectedIds)];
+  // Reclaim abandoned work before evicting ready media.
+  files.sort((a, b) => Number(b.temporary) - Number(a.temporary) || a.mtimeMs - b.mtimeMs);
 
   for (let i = 0; i < files.length; i++) {
-    if (i % 10 === 0) {
-      const usage = getDiskUsage();
+    const { path, youtubeId, type, temporary } = files[i];
+    if (i % 10 === 0 || (!temporary && files[i - 1]?.temporary)) {
+      const usage = getDiskUsageRatio();
       if (usage === undefined || usage <= config.DISK_LOW_WATERMARK) break;
     }
-    const filePath = files[i].path;
-    const dir = basename(dirname(filePath));
-    unlinkSync(filePath);
-    console.log(`disk cleanup: removed ${filePath}`);
-    onDeleted({
-      youtubeId: basename(filePath, extname(filePath)),
-      type: dir === 'videos' ? 'video' : 'audio',
-    });
+    try {
+      unlinkSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    console.log(`disk cleanup: removed ${path}`);
+    if (!temporary) onDeleted({ youtubeId, type });
   }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-export async function checkDisk(onDeleted: (file: DeletedFile) => void): Promise<void> {
-  const usage = getDiskUsage();
+export async function checkDisk(
+  onDeleted: (file: DeletedFile) => void,
+  activeDownloads: Iterable<string> = [],
+): Promise<void> {
+  const usage = getDiskUsageRatio();
   if (usage === undefined) return;
   if (usage >= config.DISK_HIGH_WATERMARK) {
     console.log(`disk usage ${Math.round(usage * 100)}% — starting cleanup`);
-    await cleanup(onDeleted);
+    cleanup(onDeleted, activeDownloads);
   }
 }

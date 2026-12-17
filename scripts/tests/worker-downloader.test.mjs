@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -146,6 +146,37 @@ test('thumbnail rejects network, HTTP and empty responses, then publishes once',
   await download(async () => assert.fail('existing thumbnail should be skipped'));
   assert.equal(await readFile(path, 'utf8'), 'original');
   assert.deepEqual(await readdir(dir), [`${youtubeId}.jpg`]);
+});
+
+test('empty thumbnail survives a failed fetch and is atomically replaced on retry', async (t) => {
+  const { mediaDir, run } = await fixture(t);
+  const file = join(mediaDir, 'thumbs', `${youtubeId}.jpg`);
+  await writeFile(file, '');
+  await assert.rejects(
+    run('download_thumbnail', {
+      fetch: async () => new Response('error', { status: 503 }),
+    }),
+    /503/,
+  );
+  assert.equal(await readFile(file, 'utf8'), '');
+  await run('download_thumbnail', {
+    async fetch() {
+      assert.equal(await readFile(file, 'utf8'), '');
+      return new Response('recovered');
+    },
+  });
+  assert.equal(await readFile(file, 'utf8'), 'recovered');
+});
+
+test('thumbnail replaces a symlink without touching its target', async (t) => {
+  const { mediaDir, run } = await fixture(t);
+  const target = join(mediaDir, 'target');
+  const file = join(mediaDir, 'thumbs', `${youtubeId}.jpg`);
+  await writeFile(target, 'original');
+  await symlink(target, file);
+  await run('download_thumbnail', { fetch: async () => new Response('new') });
+  assert.equal(await readFile(file, 'utf8'), 'new');
+  assert.equal(await readFile(target, 'utf8'), 'original');
 });
 
 test('failed atomic thumbnail rename cleans up the temporary file', async (t) => {

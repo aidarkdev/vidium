@@ -39,7 +39,10 @@ export interface WorkerRuntimeDependencies extends DownloadDependencies {
     onError: (...args: unknown[]) => void,
   ): Promise<Set<string>>;
   finishShortCleanup(ids: Set<string>): void;
-  checkDisk(onDeleted: (file: DeletedFile) => void): Promise<void>;
+  checkDisk(
+    onDeleted: (file: DeletedFile) => void,
+    activeDownloads: Iterable<string>,
+  ): Promise<void>;
   purgeExpired(): void;
   insertVideos: typeof insertVideos;
   getChannelById(channelId: number): ChannelDownloadSettings | undefined;
