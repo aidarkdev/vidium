@@ -1,14 +1,15 @@
 /**
  * ytdlp.ts — wrapper over yt-dlp binary.
  *
- * All functions return promises and reject on non-zero exit code.
+ * Channel crawls may return partial results on non-zero exit.
  * Proxy and cookies are applied automatically from config when set.
  */
 
-import { spawn } from 'node:child_process';
-import { chmod, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { rename, writeFile } from 'node:fs/promises';
 import { config } from '../config.ts';
-import { isValidVideoId, parseDate } from './validation.ts';
+import { isValidVideoId, parseDate } from '../lib/validation.ts';
+import { remuxAudio } from './ffmpeg.ts';
+import { runProcess } from './process.ts';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -58,28 +59,21 @@ function youtubeLangArgs(): string[] {
   return ['--extractor-args', `youtube:lang=${config.DEFAULT_LANG}`];
 }
 
-function run(args: string[], opts: { tolerant?: boolean; binary?: string } = {}): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const binary = opts.binary ?? 'yt-dlp';
-    const proc = spawn(binary, args);
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
+const download = { timeoutMs: 6 * 3600_000, maxStdoutBytes: 64 * 1024 };
+const metadata = { timeoutMs: 120_000, maxStdoutBytes: 16 * 1024 ** 2 };
+const crawl = { timeoutMs: 3600_000, maxStdoutBytes: 256 * 1024 ** 2, tolerant: true };
 
-    proc.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
-    proc.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+function run(args: string[], limits: typeof download & { tolerant?: boolean }) {
+  // yt-dlp diagnostics can echo credentials and signed URLs into worker logs.
+  return runProcess('yt-dlp', [...baseArgs(), ...args], { ...limits, hideStderr: true });
+}
 
-    proc.on('close', (code) => {
-      const out = Buffer.concat(stdout).toString('utf8').trim();
-      const err = Buffer.concat(stderr).toString('utf8').trim();
-      if (code === 0 || (opts.tolerant && out.length > 0)) {
-        resolve(out);
-      } else {
-        reject(new Error(err || `${binary} exited with code ${code}`));
-      }
-    });
-
-    proc.on('error', reject);
-  });
+function parseOutput(raw: string) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error('yt-dlp returned invalid JSON');
+  }
 }
 
 function parseChapters(data: { chapters?: unknown }): Chapter[] {
@@ -113,72 +107,45 @@ function parseChapters(data: { chapters?: unknown }): Chapter[] {
 /** Download video as MP4 ≤360p into destDir. Returns duration in seconds. */
 export async function downloadVideo(youtubeId: string, destDir: string): Promise<number> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
-  const out = await run([
-    ...baseArgs(),
-    '-f',
-    '18/best[ext=mp4][height<=360]',
-    '--merge-output-format',
-    'mp4',
-    '-o',
-    `${destDir}/%(id)s.%(ext)s`,
-    '--no-playlist',
-    '-q',
-    '--no-warnings',
-    '--print',
-    'after_move:%(duration)s',
-    `https://www.youtube.com/watch?v=${youtubeId}`,
-  ]);
+  const out = await run(
+    [
+      '-f',
+      '18/best[ext=mp4][height<=360]',
+      '--merge-output-format',
+      'mp4',
+      '-o',
+      `${destDir}/%(id)s.%(ext)s`,
+      '--no-playlist',
+      '-q',
+      '--no-warnings',
+      '--print',
+      'after_move:%(duration)s',
+      `https://www.youtube.com/watch?v=${youtubeId}`,
+    ],
+    download,
+  );
   return parseInt(out.trim(), 10) || 0;
 }
 
 /** Download audio as M4A AAC into destDir. Returns duration in seconds. */
 export async function downloadAudio(youtubeId: string, destDir: string): Promise<number> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
-  const out = await run([
-    ...baseArgs(),
-    '-f',
-    '140/bestaudio[ext=m4a]',
-    '-o',
-    `${destDir}/%(id)s.%(ext)s`,
-    '--no-playlist',
-    '-q',
-    '--no-warnings',
-    '--print',
-    'after_move:%(duration)s',
-    `https://www.youtube.com/watch?v=${youtubeId}`,
-  ]);
-  // YouTube M4A can be fragmented DASH. Publish a regular, seekable M4A
-  // before the worker marks it ready; stream copy preserves the AAC packets.
-  const destination = `${destDir}/${youtubeId}.m4a`;
-  const temporary = `${destination}.remux`;
-  try {
-    const source = await stat(destination);
-    await run(
-      [
-        '-nostdin',
-        '-v',
-        'error',
-        '-y',
-        '-i',
-        destination,
-        '-map',
-        '0:a:0',
-        '-c:a',
-        'copy',
-        '-movflags',
-        '+faststart',
-        '-f',
-        'mp4',
-        temporary,
-      ],
-      { binary: 'ffmpeg' },
-    );
-    if ((await stat(temporary)).size === 0) throw new Error('ffmpeg produced empty audio');
-    await chmod(temporary, source.mode & 0o777);
-    await rename(temporary, destination);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+  const out = await run(
+    [
+      '-f',
+      '140/bestaudio[ext=m4a]',
+      '-o',
+      `${destDir}/%(id)s.%(ext)s`,
+      '--no-playlist',
+      '-q',
+      '--no-warnings',
+      '--print',
+      'after_move:%(duration)s',
+      `https://www.youtube.com/watch?v=${youtubeId}`,
+    ],
+    download,
+  );
+  await remuxAudio(`${destDir}/${youtubeId}.m4a`);
   return parseInt(out.trim(), 10) || 0;
 }
 
@@ -198,15 +165,17 @@ export async function downloadThumb(youtubeId: string, destDir: string): Promise
 /** Fetch metadata for a single video without downloading. */
 export async function fetchMeta(youtubeId: string): Promise<VideoMeta> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
-  const raw = await run([
-    ...baseArgs(),
-    '--dump-single-json',
-    '--no-playlist',
-    '-q',
-    '--no-warnings',
-    `https://www.youtube.com/watch?v=${youtubeId}`,
-  ]);
-  const data = JSON.parse(raw);
+  const raw = await run(
+    [
+      '--dump-single-json',
+      '--no-playlist',
+      '-q',
+      '--no-warnings',
+      `https://www.youtube.com/watch?v=${youtubeId}`,
+    ],
+    metadata,
+  );
+  const data = parseOutput(raw);
   return {
     youtubeId: data.id as string,
     title: String(data.title ?? ''),
@@ -218,17 +187,19 @@ export async function fetchMeta(youtubeId: string): Promise<VideoMeta> {
 /** Fetch YouTube chapters for a single video without downloading media. */
 export async function fetchChapters(youtubeId: string): Promise<Chapter[]> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
-  const raw = await run([
-    ...baseArgs(),
-    ...youtubeLangArgs(),
-    '--dump-single-json',
-    '--skip-download',
-    '--no-playlist',
-    '-q',
-    '--no-warnings',
-    `https://www.youtube.com/watch?v=${youtubeId}`,
-  ]);
-  return parseChapters(JSON.parse(raw));
+  const raw = await run(
+    [
+      ...youtubeLangArgs(),
+      '--dump-single-json',
+      '--skip-download',
+      '--no-playlist',
+      '-q',
+      '--no-warnings',
+      `https://www.youtube.com/watch?v=${youtubeId}`,
+    ],
+    metadata,
+  );
+  return parseChapters(parseOutput(raw));
 }
 
 /** Crawl a channel playlist (metadata only, no download). */
@@ -244,7 +215,6 @@ export async function crawlChannel(
 
   const raw = await run(
     [
-      ...baseArgs(),
       '--skip-download',
       '--ignore-errors',
       '--no-warnings',
@@ -254,10 +224,10 @@ export async function crawlChannel(
       '--dump-single-json',
       url,
     ],
-    { tolerant: true },
+    crawl,
   );
 
-  const data = JSON.parse(raw) as { channel_id?: unknown; entries?: unknown[] };
+  const data = parseOutput(raw) as { channel_id?: unknown; entries?: unknown[] };
   const entries = (data.entries ?? []) as RawEntry[];
 
   return {

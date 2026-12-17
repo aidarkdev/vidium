@@ -5,7 +5,7 @@
  * Feed contains up to 15 most recent videos.
  */
 
-import { isValidVideoId, parseDate } from './validation.ts';
+import { isValidVideoId, parseDate } from '../lib/validation.ts';
 
 /** Decode common HTML entities found in YouTube feed titles. */
 function decodeEntities(s: string): string {

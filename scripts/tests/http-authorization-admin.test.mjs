@@ -168,7 +168,7 @@ for (const [input, name, streams] of [
   ['https://youtube.com/@example/featured/', 'example'],
 ]) {
   test(`initial crawl for ${input}`, async () => {
-    const { crawlChannel } = await import('../../src/lib/ytdlp.ts');
+    const { crawlChannel } = await import('../../src/infrastructure/ytdlp.ts');
     const add = channelRequest();
     const root = `https://www.youtube.com/@${name}`;
     const response = await add(input);

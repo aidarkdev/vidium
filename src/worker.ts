@@ -14,8 +14,8 @@ import {
   downloadThumb,
   crawlChannel,
   fetchChapters,
-} from './lib/ytdlp.ts';
-import { fetchFeed, fetchShortsFeed } from './lib/rss.ts';
+} from './infrastructure/ytdlp.ts';
+import { fetchFeed, fetchShortsFeed } from './infrastructure/rss.ts';
 import {
   shortsCleanerEnabled,
   markShorts,
