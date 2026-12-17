@@ -23,11 +23,6 @@ const marked = db.prepare(
 const cancel = db.prepare(
   `DELETE FROM jobs WHERE status = 'pending' AND ${downloadJob} AND ${jobId} = ?`,
 );
-const cancelRestored = db.prepare(
-  `DELETE FROM jobs WHERE status = 'pending' AND ${downloadJob}
-   AND EXISTS (SELECT 1 FROM videos WHERE youtube_id = ${jobId}
-               AND source_type = 'channel' AND short_marked_at IS NOT NULL)`,
-);
 const processing = db.prepare(
   `SELECT 1 FROM jobs WHERE status = 'processing' AND ${downloadJob} AND ${jobId} = ?`,
 );
@@ -59,10 +54,6 @@ export function markShorts(channelId: number, ids: string[]): void {
     db.exec('ROLLBACK');
     throw error;
   }
-}
-
-export function cancelPendingShorts(): void {
-  cancelRestored.run();
 }
 
 export function prepareShortCleanup(): Set<string> {

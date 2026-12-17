@@ -36,12 +36,22 @@ const stmtEnqueue = db.prepare(`
   INSERT INTO jobs (type, payload) VALUES (?, ?)
 `);
 
+const markedDownload = `type IN ('download_video', 'download_audio', 'download_thumbnail')
+  AND EXISTS (
+    SELECT 1 FROM videos
+    WHERE youtube_id = CASE WHEN json_valid(payload) THEN json_extract(payload, '$.youtubeId') END
+      AND short_marked_at IS NOT NULL
+  )`;
+const stmtCancelPendingShorts = db.prepare(`
+  DELETE FROM jobs WHERE status = 'pending' AND ${markedDownload}
+`);
+
 const stmtTake = db.prepare(`
   UPDATE jobs
   SET status = 'processing', attempts = attempts + 1  WHERE id = (
     SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at ASC, id ASC LIMIT 1
   )
-  RETURNING id, type, payload
+  RETURNING id, type, payload, (${markedDownload}) AS marked
 `);
 
 const stmtComplete = db.prepare(`
@@ -51,7 +61,8 @@ const stmtComplete = db.prepare(`
 
 const stmtRetry = db.prepare(`
   UPDATE jobs
-  SET status = 'pending', error = ?  WHERE id = ?
+  SET status = CASE WHEN ${markedDownload} THEN 'failed' ELSE 'pending' END, error = ?
+  WHERE id = ?
 `);
 
 const stmtFail = db.prepare(`
@@ -98,8 +109,17 @@ export function enqueue(type: JobType, payload: Record<string, unknown>): void {
 }
 
 export function take(): Job | undefined {
-  const row = stmtTake.get() as { id: number; type: JobType; payload: string } | undefined;
-  return row;
+  // A download can be queued after classification. Cancel it and keep draining FIFO.
+  while (true) {
+    const row = stmtTake.get() as (Job & { marked: number }) | undefined;
+    if (!row) return undefined;
+    if (!row.marked) return { id: row.id, type: row.type, payload: row.payload };
+    deleteJobById(row.id);
+  }
+}
+
+export function cancelPendingShorts(): void {
+  stmtCancelPendingShorts.run();
 }
 
 export function complete(id: number): void {

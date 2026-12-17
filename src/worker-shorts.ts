@@ -7,8 +7,6 @@ export async function pollShorts(
   shouldStop: () => boolean,
 ): Promise<void> {
   if (shouldStop() || !dependencies.shortsCleanerEnabled()) return;
-  // Cancel jobs restored by resetStale before the first network await and job drain.
-  dependencies.cancelPendingShorts();
   const channels = dependencies.getRssChannels();
   for (let index = 0; index < channels.length; index++) {
     if (shouldStop() || !dependencies.shortsCleanerEnabled()) return;
