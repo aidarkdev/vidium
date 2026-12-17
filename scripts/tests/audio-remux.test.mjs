@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -15,7 +15,9 @@ test('audio download remuxes DASH losslessly and preserves the source on failure
   const bin = join(dir, 'bin');
   await mkdir(bin);
   const fixture = join(dir, 'fixture.m4a');
-  const destination = join(dir, 'abcdefghijk.m4a');
+  const audio = join(dir, 'audio');
+  await mkdir(audio);
+  const destination = join(audio, 'abcdefghijk.m4a');
   await run('ffmpeg', [
     '-nostdin',
     '-v',
@@ -56,7 +58,13 @@ test('audio download remuxes DASH losslessly and preserves the source on failure
     YTDLP_COOKIES: '',
   };
   const script = `import { downloadAudio } from ${JSON.stringify(moduleUrl)};
-    console.log(await downloadAudio('abcdefghijk', ${JSON.stringify(dir)}));`;
+    import { remuxAudio } from './src/infrastructure/ffmpeg.ts';
+    import { runAudioDownload } from './src/downloader/audio.ts';
+    await runAudioDownload({
+      mediaDir: process.env.MEDIA_DIR, downloadAudio, remuxAudio,
+      setAudioStatus() {}, setDurationIfZero: (_, duration) => console.log(duration),
+      fetchChapters: async () => [], setVideoChapters() {}, error: console.error,
+    }, 'abcdefghijk');`;
   const result = await run(process.execPath, ['--input-type=module', '-e', script], { env });
   assert.equal(result.stdout.trim(), '1');
   const output = await readFile(destination);
@@ -79,7 +87,7 @@ test('audio download remuxes DASH losslessly and preserves the source on failure
     return JSON.parse(stdout).packets.map((packet) => packet.data_hash);
   }
   assert.deepEqual(await packetHashes(destination), await packetHashes(fixture));
-  await assert.rejects(stat(`${destination}.remux`), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(audio), ['abcdefghijk.m4a']);
 
   await writeFile(
     join(bin, 'ffmpeg'),
@@ -88,8 +96,16 @@ test('audio download remuxes DASH losslessly and preserves the source on failure
   await chmod(join(bin, 'ffmpeg'), 0o755);
   await assert.rejects(
     run(process.execPath, ['--input-type=module', '-e', script], { env }),
-    /remux-failed/,
+    (err) => err.stderr.includes('remux failed') && !err.stderr.includes('remux-failed'),
   );
   assert.deepEqual(await readFile(destination), original);
-  await assert.rejects(stat(`${destination}.remux`), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(audio), ['abcdefghijk.m4a']);
+
+  await writeFile(join(bin, 'ffmpeg'), '#!/bin/sh\nfor last do :; done\n: > "$last"\n');
+  await assert.rejects(
+    run(process.execPath, ['--input-type=module', '-e', script], { env }),
+    /ffmpeg produced invalid audio/,
+  );
+  assert.deepEqual(await readFile(destination), original);
+  assert.deepEqual(await readdir(audio), ['abcdefghijk.m4a']);
 });

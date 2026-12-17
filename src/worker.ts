@@ -5,13 +5,11 @@
  *   node --env-file=.env src/worker.ts
  */
 
-import { existsSync } from 'node:fs';
 import { config } from './config.ts';
 import { enqueue, take, complete, fail, resetStale, cancelPendingShorts } from './lib/queue.ts';
 import {
   downloadVideo,
   downloadAudio,
-  downloadThumb,
   crawlChannel,
   fetchChapters,
 } from './infrastructure/ytdlp.ts';
@@ -38,7 +36,9 @@ import {
   updateChannelYoutubeId,
   updateLastCrawled,
 } from './lib/channel.ts';
-import { processWorkerJob } from './worker-jobs.ts';
+import { remuxAudio } from './infrastructure/ffmpeg.ts';
+import { processDownload } from './downloader/processor.ts';
+import { runChannelCrawl } from './catalog/crawler.ts';
 import { pollRss } from './catalog/rss-reader.ts';
 import { pollShorts } from './catalog/shorts-cleaner.ts';
 import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
@@ -60,7 +60,8 @@ const productionDependencies: WorkerRuntimeDependencies = {
   resetStale,
   downloadVideo,
   downloadAudio,
-  downloadThumb,
+  remuxAudio,
+  fetch,
   crawlChannel,
   fetchChapters,
   fetchFeed,
@@ -71,7 +72,6 @@ const productionDependencies: WorkerRuntimeDependencies = {
   prepareShortCleanup,
   removeShortFiles,
   finishShortCleanup,
-  existsSync,
   checkDisk,
   purgeExpired,
   setVideoStatus,
@@ -94,6 +94,15 @@ const productionDependencies: WorkerRuntimeDependencies = {
   },
 };
 
+function parseJobPayload(payload: string) {
+  try {
+    return JSON.parse(payload);
+  } catch {
+    // JSON.parse errors can include fragments of the input.
+    throw new Error('invalid job JSON');
+  }
+}
+
 export function createWorkerRuntime(
   dependencies: WorkerRuntimeDependencies = productionDependencies,
 ): WorkerRuntime {
@@ -111,7 +120,12 @@ export function createWorkerRuntime(
     if (!job) return false;
 
     try {
-      await processWorkerJob(dependencies, job.type, job.payload);
+      const data = parseJobPayload(job.payload);
+      if (job.type === 'crawl_channel') {
+        await runChannelCrawl(dependencies, data);
+      } else {
+        await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
+      }
       dependencies.complete(job.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
