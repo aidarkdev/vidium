@@ -179,7 +179,8 @@ test('Linux stop kills a resistant helper even after its leader and pipes close'
       // A dead orphan can remain a zombie until PID 1 reaps it.
       if (/^State:\s+Z/m.test(await readFile(`/proc/${pid}/status`, 'utf8'))) return;
     } catch (err) {
-      if (err.code === 'ENOENT') return;
+      // Reaping before open gives ENOENT; between open and read it can give ESRCH.
+      if (err.code === 'ENOENT' || err.code === 'ESRCH') return;
       throw err;
     }
     await delay(20);

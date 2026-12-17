@@ -5,10 +5,8 @@
  * Proxy and cookies are applied automatically from config when set.
  */
 
-import { rename, writeFile } from 'node:fs/promises';
 import { config } from '../config.ts';
 import { isValidVideoId, parseDate } from '../lib/validation.ts';
-import { remuxAudio } from './ffmpeg.ts';
 import { runProcess } from './process.ts';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -187,21 +185,7 @@ export async function downloadAudio(youtubeId: string, destDir: string): Promise
     ],
     download,
   );
-  await remuxAudio(`${destDir}/${youtubeId}.m4a`);
   return parseInt(out.trim(), 10) || 0;
-}
-
-/** Download thumbnail from YouTube CDN into destDir as {youtubeId}.jpg. */
-export async function downloadThumb(youtubeId: string, destDir: string): Promise<void> {
-  if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
-  const url = `https://i.ytimg.com/vi/${youtubeId}/mqdefault.jpg`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-  if (!res.ok) throw new Error(`thumbnail fetch failed: ${res.status} for ${youtubeId}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  const destination = `${destDir}/${youtubeId}.jpg`;
-  const temporary = `${destination}.part`;
-  await writeFile(temporary, bytes);
-  await rename(temporary, destination);
 }
 
 /** Fetch metadata for a single video without downloading. */

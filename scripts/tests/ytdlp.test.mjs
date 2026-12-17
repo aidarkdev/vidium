@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { processDownload } from '../../src/downloader/processor.ts';
 
 test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vidium-ytdlp-'));
@@ -88,4 +89,24 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   assert.equal(warn.mock.callCount(), 1);
   const [message] = warn.mock.calls[0].arguments;
   assert.match(message, /^yt-dlp large stdout: 33554\d{3} bytes \(limit 268435456\)$/);
+
+  const statuses = [];
+  const path = process.env.PATH;
+  try {
+    process.env.PATH = join(dir, 'missing-bin');
+    await assert.rejects(
+      processDownload(
+        {
+          mediaDir: dir,
+          downloadVideo,
+          setVideoStatus: (_, status) => statuses.push(status),
+        },
+        { type: 'download_video', youtubeId: 'abcdefghijk' },
+      ),
+      { message: 'yt-dlp process error: ENOENT' },
+    );
+    assert.deepEqual(statuses, ['downloading', 'none']);
+  } finally {
+    process.env.PATH = path;
+  }
 });

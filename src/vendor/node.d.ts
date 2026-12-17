@@ -173,6 +173,7 @@ declare module 'node:crypto' {
 declare module 'node:fs' {
   interface FileStats {
     size: number;
+    mtimeMs: number;
     isFile(): boolean;
     isDirectory(): boolean;
   }
@@ -181,6 +182,10 @@ declare module 'node:fs' {
   export function closeSync(fd: number): void;
   export function fstatSync(fd: number): FileStats;
   export function lstatSync(path: string): FileStats;
+  export function lstatSync(
+    path: string,
+    options: { throwIfNoEntry: false },
+  ): FileStats | undefined;
   function existsSync(path: string): boolean;
   function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   function unlinkSync(path: string): void;

@@ -72,6 +72,7 @@ export async function removeShortFiles(
   ids: Set<string>,
   stillEnabled: () => boolean = shortsCleanerEnabled,
   onError: (...args: unknown[]) => void = console.error,
+  isDownloadActive: (youtubeId: string) => boolean = () => false,
   readDir = readdir,
 ): Promise<Set<string>> {
   const cleaned = new Set(ids);
@@ -92,7 +93,7 @@ export async function removeShortFiles(
       const id = file.slice(0, dot);
       if (!cleaned.has(id)) continue;
       if (!stillEnabled()) return new Set();
-      if (processing.get(id)) {
+      if (isDownloadActive(id) || processing.get(id)) {
         cleaned.delete(id);
         continue;
       }

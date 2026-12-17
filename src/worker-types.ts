@@ -1,13 +1,8 @@
 import type { DeletedFile } from './lib/disk.ts';
-import type { JobType } from './lib/queue.ts';
+import type { Job, JobType } from './lib/queue.ts';
+import type { DownloadDependencies } from './downloader/processor.ts';
 import type { insertVideos } from './lib/video-mutations.ts';
-import type { VideoChapter, VideoEntry } from './lib/video-queries.ts';
-
-export type WorkerJob = {
-  id: number;
-  type: string;
-  payload: string;
-};
+import type { VideoEntry } from './lib/video-queries.ts';
 
 export type ChannelDownloadSettings = {
   autoDownloadVideo: boolean;
@@ -19,23 +14,18 @@ export type RssChannel = ChannelDownloadSettings & {
   youtubeChannelId: string;
 };
 
-export interface WorkerRuntimeDependencies {
-  mediaDir: string;
+export interface WorkerRuntimeDependencies extends DownloadDependencies {
   crawlInitial: number;
   enqueue(type: JobType, payload: Record<string, unknown>): void;
-  take(): WorkerJob | undefined;
+  take(): Job | undefined;
   complete(id: number): void;
   fail(id: number, error: string): void;
   resetStale(): void;
-  downloadVideo(youtubeId: string, destDir: string): Promise<number>;
-  downloadAudio(youtubeId: string, destDir: string): Promise<number>;
-  downloadThumb(youtubeId: string, destDir: string): Promise<void>;
   crawlChannel(
     channelUrl: string,
     start: number,
     end: number,
   ): Promise<{ channelYoutubeId: string; entries: VideoEntry[] }>;
-  fetchChapters(youtubeId: string): Promise<VideoChapter[]>;
   fetchFeed(youtubeChannelId: string): Promise<VideoEntry[]>;
   fetchShortsFeed(youtubeChannelId: string): Promise<string[]>;
   shortsCleanerEnabled(): boolean;
@@ -47,16 +37,15 @@ export interface WorkerRuntimeDependencies {
     ids: Set<string>,
     stillEnabled: () => boolean,
     onError: (...args: unknown[]) => void,
+    isDownloadActive: (youtubeId: string) => boolean,
   ): Promise<Set<string>>;
   finishShortCleanup(ids: Set<string>): void;
-  existsSync(path: string): boolean;
-  checkDisk(onDeleted: (file: DeletedFile) => void): Promise<void>;
+  checkDisk(
+    onDeleted: (file: DeletedFile) => void,
+    isDownloadActive: (youtubeId: string) => boolean,
+  ): Promise<void>;
   purgeExpired(): void;
-  setVideoStatus(youtubeId: string, status: string): void;
-  setAudioStatus(youtubeId: string, status: string): void;
-  setDurationIfZero(youtubeId: string, duration: number): void;
   insertVideos: typeof insertVideos;
-  setVideoChapters(youtubeId: string, chapters: VideoChapter[]): void;
   getChannelById(channelId: number): ChannelDownloadSettings | undefined;
   getRssChannels(): RssChannel[];
   updateChannelYoutubeId(channelId: number, youtubeChannelId: string): void;
@@ -65,7 +54,6 @@ export interface WorkerRuntimeDependencies {
   clearInterval(id: unknown): void;
   sleep(ms: number): Promise<void>;
   log(...args: unknown[]): void;
-  error(...args: unknown[]): void;
   fatal(error: unknown): void;
 }
 

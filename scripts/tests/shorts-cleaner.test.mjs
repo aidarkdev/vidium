@@ -271,6 +271,7 @@ test('one scan per directory for 1000 IDs, exact matches and isolated deletion f
       candidates,
       () => true,
       (...args) => errors.push(args),
+      undefined,
       scan,
     );
   await clean(new Set());
@@ -292,6 +293,29 @@ test('one scan per directory for 1000 IDs, exact matches and isolated deletion f
   assert.equal(await readFile(join(folders[2], `${active}.jpg.part`), 'utf8'), 'keep');
 });
 
+test('a download that becomes active during directory reading prevents unlink and reset', async () => {
+  const media = join(dir, 'active-during-scan');
+  const videos = join(media, 'videos');
+  await mkdir(videos, { recursive: true });
+  const file = join(videos, `${shortId}.mp4.part`);
+  await writeFile(file, 'keep');
+  const active = new Set();
+  const cleaned = await removeShortFiles(
+    media,
+    new Set([shortId]),
+    () => true,
+    assert.fail,
+    (id) => active.has(id),
+    async (path) => {
+      const files = await readdir(path);
+      active.add(shortId);
+      return files;
+    },
+  );
+  assert.equal(cleaned.size, 0);
+  assert.equal(await readFile(file, 'utf8'), 'keep');
+});
+
 test('pausing during a scan prevents unlink and status completion', async () => {
   const media = join(dir, 'pause');
   const videos = join(media, 'videos');
@@ -304,6 +328,7 @@ test('pausing during a scan prevents unlink and status completion', async () => 
     new Set([shortId]),
     () => enabled,
     assert.fail,
+    undefined,
     async (path) => {
       enabled = false;
       return readdir(path);

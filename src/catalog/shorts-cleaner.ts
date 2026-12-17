@@ -19,6 +19,7 @@ const CHANNEL_DELAY_MS = 1500;
 export async function pollShorts(
   dependencies: ShortsCleanerDependencies,
   shouldStop: () => boolean,
+  isDownloadActive: (youtubeId: string) => boolean,
 ): Promise<void> {
   if (shouldStop() || !dependencies.shortsCleanerEnabled()) return;
   const channels = dependencies.getRssChannels();
@@ -56,12 +57,16 @@ export async function pollShorts(
   const running = () => !shouldStop() && dependencies.shortsCleanerEnabled();
   if (!running()) return;
   const ids = dependencies.prepareShortCleanup();
+  for (const id of ids) if (isDownloadActive(id)) ids.delete(id);
   if (!ids.size) return;
   const cleaned = await dependencies.removeShortFiles(
     dependencies.mediaDir,
     ids,
     running,
     dependencies.error,
+    isDownloadActive,
   );
+  // The scan yields between directories and files, including for IDs with no files yet.
+  for (const id of cleaned) if (isDownloadActive(id)) cleaned.delete(id);
   if (cleaned.size && running()) dependencies.finishShortCleanup(cleaned);
 }

@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 const temporaryDirectory = await mkdtemp(join(tmpdir(), 'vidium-worker-runtime-test-'));
+for (const directory of ['videos', 'audio', 'thumbs']) {
+  await mkdir(join(temporaryDirectory, directory));
+}
 
 Object.assign(process.env, {
   PORT: '3000',
@@ -27,7 +32,10 @@ Object.assign(process.env, {
 const { db } = await import('../../src/lib/db.ts');
 const { createWorkerRuntime } = await import('../../src/worker.ts');
 const queue = await import('../../src/lib/queue.ts');
-const { markShorts, setShortsCleanerEnabled } = await import('../../src/lib/shorts-cleaner.ts');
+const { checkDisk } = await import('../../src/lib/disk.ts');
+const shorts = await import('../../src/lib/shorts-cleaner.ts');
+const { markShorts, setShortsCleanerEnabled } = shorts;
+const { setVideoStatus } = await import('../../src/lib/video-mutations.ts');
 
 function deferred() {
   let resolve;
@@ -60,7 +68,7 @@ function createFakeDependencies(overrides = {}) {
     enqueue: [],
     downloadVideo: [],
     downloadAudio: [],
-    downloadThumb: [],
+    fetch: [],
     crawlChannel: [],
     fetchChapters: [],
     fetchFeed: [],
@@ -81,7 +89,7 @@ function createFakeDependencies(overrides = {}) {
   };
 
   const dependencies = {
-    mediaDir: '/test-media',
+    mediaDir: temporaryDirectory,
     crawlInitial: 9,
     enqueue(type, payload) {
       calls.enqueue.push({ type, payload });
@@ -107,8 +115,10 @@ function createFakeDependencies(overrides = {}) {
       calls.downloadAudio.push({ youtubeId, destDir });
       return 0;
     },
-    async downloadThumb(youtubeId, destDir) {
-      calls.downloadThumb.push({ youtubeId, destDir });
+    async remuxAudio() {},
+    async fetch(url) {
+      calls.fetch.push(url);
+      return new Response('image');
     },
     async crawlChannel(url, start, end) {
       calls.crawlChannel.push({ url, start, end });
@@ -135,9 +145,6 @@ function createFakeDependencies(overrides = {}) {
     },
     async removeShortFiles() {},
     finishShortCleanup() {},
-    existsSync() {
-      return false;
-    },
     async checkDisk() {
       calls.checkDisk++;
     },
@@ -222,6 +229,7 @@ test('video success transitions downloading to ready, persists positive duration
   assert.deepEqual(fake.calls.videoStatus, [{ youtubeId: 'video000001', status: 'downloading' }]);
   assert.deepEqual(fake.calls.complete, []);
 
+  await writeFile(join(temporaryDirectory, 'videos/video000001.mp4'), 'video');
   download.resolve(321);
   await processing;
 
@@ -240,6 +248,7 @@ test('audio success transitions downloading to ready and ignores a non-positive 
   const fake = createFakeDependencies({
     async downloadAudio(youtubeId, destDir) {
       fake.calls.downloadAudio.push({ youtubeId, destDir });
+      await writeFile(join(destDir, `${youtubeId}.m4a`), 'audio');
       return 0;
     },
     async fetchChapters(youtubeId) {
@@ -330,10 +339,56 @@ test('late downloads of old Shorts are discarded without blocking a crawl or nor
   assert.equal(fake.calls.crawlChannel.length, 1);
   assert.deepEqual(fake.calls.downloadVideo, []);
   assert.deepEqual(fake.calls.downloadAudio, []);
-  assert.deepEqual(fake.calls.downloadThumb, []);
+  assert.deepEqual(fake.calls.fetch, []);
   const normal = queue.take();
   queue.fail(normal.id, 'temporary');
   assert.equal(queue.take().id, normal.id);
+});
+
+test('Shorts cleanup waits for an active download even after admin deletes its job', async (t) => {
+  const youtubeId = 'short000014';
+  t.after(() => {
+    setShortsCleanerEnabled(false);
+    db.exec('DELETE FROM jobs; DELETE FROM videos');
+  });
+  db.prepare('INSERT INTO videos (channel_id, uid, youtube_id) VALUES (1, ?, ?)').run(
+    'shortuid00000014',
+    youtubeId,
+  );
+  const status = () =>
+    db.prepare('SELECT video_status FROM videos WHERE youtube_id = ?').get(youtubeId).video_status;
+  const files = [
+    'videos/short000014.mp4',
+    'videos/short000014.mp4.part',
+    'audio/short000014.m4a.remux',
+    'thumbs/short000014.jpg',
+  ].map((name) => join(temporaryDirectory, name));
+  for (const file of files) await writeFile(file, 'media');
+  const download = deferred();
+  const fake = createFakeDependencies({
+    ...queue,
+    ...shorts,
+    setVideoStatus,
+    downloadVideo: () => download.promise,
+  });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  setShortsCleanerEnabled(true);
+  queue.enqueue('download_video', { youtubeId });
+  const running = runtime.runNextJob();
+  queue.deleteJobById(queue.getRecentJobs()[0].id);
+  markShorts(1, [youtubeId]);
+  assert.ok(shorts.prepareShortCleanup().has(youtubeId));
+  await runtime.startShortsPoll();
+  assert.equal(status(), 'downloading');
+  for (const file of files) assert.ok(fs.existsSync(file));
+
+  download.resolve(1);
+  await running;
+  assert.equal(status(), 'ready');
+  await runtime.startShortsPoll();
+  assert.equal(status(), 'none');
+  for (const file of files) assert.ok(!fs.existsSync(file));
+  assert.deepEqual(fake.calls.error, []);
 });
 
 test('Shorts pass is independent, non-overlapping, pauses in-flight marks and resumes cleanup', async () => {
@@ -408,14 +463,15 @@ for (const kind of ['video', 'audio']) {
         throw new Error('download failed');
       },
     });
-    fake.queue.push(job(3, type, { youtubeId: `${kind}fail01` }));
+    const youtubeId = `${kind}fail01`;
+    fake.queue.push(job(3, type, { youtubeId }));
 
     await createWorkerRuntime(fake.dependencies).runNextJob();
 
     const statusCalls = kind === 'video' ? fake.calls.videoStatus : fake.calls.audioStatus;
     assert.deepEqual(statusCalls, [
-      { youtubeId: `${kind}fail01`, status: 'downloading' },
-      { youtubeId: `${kind}fail01`, status: 'none' },
+      { youtubeId, status: 'downloading' },
+      { youtubeId, status: 'none' },
     ]);
     assert.deepEqual(fake.calls.fail, [{ id: 3, error: 'download failed' }]);
     assert.deepEqual(fake.calls.complete, []);
@@ -424,20 +480,21 @@ for (const kind of ['video', 'audio']) {
 
 test('chapter failure does not cancel a successful media download', async () => {
   const fake = createFakeDependencies({
-    async downloadVideo() {
+    async downloadVideo(youtubeId, destDir) {
+      await writeFile(join(destDir, `${youtubeId}.mp4`), 'video');
       return 42;
     },
     async fetchChapters() {
       throw new Error('chapters unavailable');
     },
   });
-  fake.queue.push(job(4, 'download_video', { youtubeId: 'chapterfail1' }));
+  fake.queue.push(job(4, 'download_video', { youtubeId: 'chapterfail' }));
 
   await createWorkerRuntime(fake.dependencies).runNextJob();
 
   assert.deepEqual(fake.calls.videoStatus, [
-    { youtubeId: 'chapterfail1', status: 'downloading' },
-    { youtubeId: 'chapterfail1', status: 'ready' },
+    { youtubeId: 'chapterfail', status: 'downloading' },
+    { youtubeId: 'chapterfail', status: 'ready' },
   ]);
   assert.deepEqual(fake.calls.complete, [4]);
   assert.deepEqual(fake.calls.fail, []);
@@ -445,11 +502,8 @@ test('chapter failure does not cancel a successful media download', async () => 
 });
 
 test('thumbnail jobs skip existing files and download missing files', async () => {
-  const fake = createFakeDependencies({
-    existsSync(path) {
-      return path.endsWith('/existing001.jpg');
-    },
-  });
+  await writeFile(join(temporaryDirectory, 'thumbs/existing001.jpg'), 'image');
+  const fake = createFakeDependencies();
   fake.queue.push(job(5, 'download_thumbnail', { youtubeId: 'existing001' }));
   fake.queue.push(job(6, 'download_thumbnail', { youtubeId: 'missing0001' }));
   const runtime = createWorkerRuntime(fake.dependencies);
@@ -457,9 +511,7 @@ test('thumbnail jobs skip existing files and download missing files', async () =
   await runtime.runNextJob();
   await runtime.runNextJob();
 
-  assert.deepEqual(fake.calls.downloadThumb, [
-    { youtubeId: 'missing0001', destDir: '/test-media/thumbs' },
-  ]);
+  assert.deepEqual(fake.calls.fetch, ['https://i.ytimg.com/vi/missing0001/mqdefault.jpg']);
   assert.deepEqual(fake.calls.complete, [5, 6]);
 });
 
@@ -697,6 +749,110 @@ test('disk and session timers perform only their corresponding maintenance work'
   await runtime.stop('test');
 });
 
+test('disk pressure protects running and resumable files and evicts orphaned work first', async (t) => {
+  const mediaDir = process.env.MEDIA_DIR;
+  const videos = join(mediaDir, 'videos');
+  const audio = join(mediaDir, 'audio');
+  await mkdir(videos, { recursive: true });
+  await mkdir(audio, { recursive: true });
+  const orphan = join(videos, 'orphan00001.mp4.part');
+  let pressure = false;
+  t.mock.method(fs, 'statfsSync', () => ({
+    blocks: 100,
+    bsize: 4096,
+    bavail: pressure || fs.existsSync(orphan) ? 1 : 50,
+  }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    db.exec('DELETE FROM jobs');
+  });
+  const download = deferred();
+  const fake = createFakeDependencies({
+    ...queue,
+    mediaDir,
+    checkDisk,
+    downloadAudio: () => download.promise,
+  });
+  queue.enqueue('download_audio', { youtubeId: 'active00001' });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  const [job] = queue.getRecentJobs();
+  assert.equal(job.status, 'processing');
+  queue.deleteJobById(job.id);
+  queue.enqueue('download_video', { youtubeId: 'active00002' });
+  queue.take();
+  queue.enqueue('download_video', { youtubeId: 'queued00001' });
+  for (const name of [
+    'active00001.m4a',
+    'active00001.m4a.abc.remux',
+    'orphan00001.m4a.abc.remux',
+  ]) {
+    await writeFile(join(audio, name), 'audio');
+  }
+  const protectedFiles = ['active00002.mp4', 'active00002.mp4.part', 'queued00001.mp4.part'];
+  for (const name of [...protectedFiles, 'orphan00001.mp4.part', 'cached00001.mp4']) {
+    await writeFile(join(videos, name), 'video');
+  }
+  const timer = fake.intervals.find((timer) => timer.timeout === 5 * 60 * 1000);
+  timer.handler();
+  assert.deepEqual((await readdir(audio)).sort(), ['active00001.m4a', 'active00001.m4a.abc.remux']);
+  assert.deepEqual((await readdir(videos)).sort(), [...protectedFiles, 'cached00001.mp4'].sort());
+  assert.deepEqual(fake.calls.videoStatus, []);
+  pressure = true;
+  timer.handler();
+  assert.deepEqual((await readdir(videos)).sort(), protectedFiles);
+  assert.deepEqual(fake.calls.videoStatus, [{ youtubeId: 'cached00001', status: 'none' }]);
+  assert.deepEqual(fake.calls.audioStatus, [{ youtubeId: 'active00001', status: 'downloading' }]);
+  const stopping = runtime.stop('SIGTERM');
+  download.resolve(1);
+  await stopping;
+  assert.deepEqual(fake.calls.error, []);
+  assert.equal(fake.calls.audioStatus.at(-1).status, 'ready');
+
+  const deleted = [];
+  await checkDisk((file) => deleted.push(file));
+  assert.deepEqual(deleted, [{ youtubeId: 'active00001', type: 'audio' }]);
+  assert.deepEqual(await readdir(audio), []);
+});
+
+test('active download blocks another drain but not periodic work', async () => {
+  const download = deferred();
+  const second = deferred();
+  let shortsPolls = 0;
+  const fake = createFakeDependencies({
+    downloadVideo: () => download.promise,
+    async downloadAudio() {
+      second.resolve();
+      return 1;
+    },
+    getRssChannels: () => [{ id: 1, youtubeChannelId: 'UCXuqSBlHAE6Xw-yeJA0Tunw' }],
+    shortsCleanerEnabled: () => true,
+    async fetchShortsFeed() {
+      shortsPolls++;
+      return [];
+    },
+  });
+  fake.queue.push(job(10, 'download_video', { youtubeId: 'active00002' }));
+  fake.queue.push(job(11, 'download_audio', { youtubeId: 'active00003' }));
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  await Promise.all([runtime.startRssPoll(), runtime.startShortsPoll()]);
+  for (const timer of fake.intervals) timer.handler();
+  assert.equal(fake.calls.take, 1);
+  assert.equal(fake.calls.fetchFeed.length, 2);
+  assert.equal(shortsPolls, 2);
+  assert.equal(fake.calls.checkDisk, 1);
+  assert.equal(fake.calls.purgeExpired, 1);
+  await writeFile(join(temporaryDirectory, 'videos/active00002.mp4'), 'video');
+  await writeFile(join(temporaryDirectory, 'audio/active00003.m4a'), 'audio');
+  download.resolve(1);
+  await second.promise;
+  await runtime.stop('SIGINT');
+  assert.deepEqual(fake.calls.complete, [10, 11]);
+});
+
 test('stop is idempotent, clears timers, awaits active work and blocks future starts', async () => {
   const download = deferred();
   const feed = deferred();
@@ -739,6 +895,7 @@ test('stop is idempotent, clears timers, awaits active work and blocks future st
     true,
   );
 
+  await writeFile(join(temporaryDirectory, 'videos/active00001.mp4'), 'video');
   download.resolve(10);
   feed.resolve([]);
   await firstStop;
@@ -755,7 +912,7 @@ test('stop is idempotent, clears timers, awaits active work and blocks future st
   assert.equal(fake.calls.fetchFeed.length, fetchCount);
 });
 
-test('production worker starts and shuts down cleanly on SIGTERM without external work', async () => {
+async function checkShutdown(signal) {
   const smokeDirectory = await mkdtemp(join(tmpdir(), 'vidium-worker-smoke-test-'));
   const mediaDirectory = join(smokeDirectory, 'media');
   await mkdir(mediaDirectory, { recursive: true });
@@ -812,17 +969,21 @@ test('production worker starts and shuts down cleanly on SIGTERM without externa
 
   try {
     await started;
-    child.kill('SIGTERM');
+    child.kill(signal);
     const result = await closed;
     assert.deepEqual(result, { code: 0, signal: null });
-    assert.match(stdout, /SIGTERM received; waiting for active work to finish/);
+    assert.ok(stdout.includes(`${signal} received; waiting for active work to finish`));
     assert.match(stdout, /worker stopped cleanly/);
     assert.equal(stderr, '');
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await rm(smokeDirectory, { recursive: true, force: true });
   }
-});
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`production worker shuts down cleanly on ${signal}`, () => checkShutdown(signal));
+}
 
 test.after(async () => {
   db.close();
