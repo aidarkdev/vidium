@@ -219,6 +219,15 @@ rollback. For an exact schema rollback restore the matching stopped database bac
 and previous revision together, without reusing newer WAL/SHM files. Restoring the
 backup loses changes since the snapshot.
 
+## Administrative queue protection (stage 8.2)
+
+Use the normal full deploy with both services stopped before switching revisions
+so that an old server cannot delete active jobs during worker recovery. No new
+schema, environment settings or units are required. Check that processing jobs
+have disabled delete buttons in `/admin`. For rollback deploy the previous checked
+code and matching assets together with both services stopped. Corrected stale
+statuses persist; rolling back code does not restore deleted files or jobs.
+
 ## One-time Shorts timestamp upgrade
 
 Fresh and migrated databases use `videos.short_marked_at`. For a database that

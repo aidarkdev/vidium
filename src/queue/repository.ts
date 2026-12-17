@@ -1,4 +1,4 @@
-import { db } from '../lib/db.ts';
+import { db, immediate } from '../lib/db.ts';
 import { setAudioStatus, setVideoStatus } from '../lib/video-mutations.ts';
 import { active, groups, jobYoutubeId } from './schema.ts';
 import type { Job, JobAdminRow, JobType, RunnableType } from './types.ts';
@@ -67,16 +67,8 @@ const stmtGetJobById = db.prepare(`
   FROM jobs
   WHERE id = ?
 `);
-const stmtDeleteJobById = db.prepare(`DELETE FROM jobs WHERE id = ?`);
-const stmtDeleteJobsByYoutubeId = db.prepare(`
-  DELETE FROM jobs
-  WHERE ${jobYoutubeId} = ?
-`);
-const stmtDeleteDownloadJobsByYoutubeId = db.prepare(`
-  DELETE FROM jobs
-  WHERE type IN ('download_video', 'download_audio')
-    AND ${jobYoutubeId} = ?
-`);
+// Only the consumer may discard a marked download it just claimed.
+const stmtDiscardShort = db.prepare(`DELETE FROM jobs WHERE id = ? AND status = 'processing'`);
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -85,8 +77,7 @@ export function enqueue(type: RunnableType, payload: Record<string, unknown>): v
 }
 
 export function requestMedia(youtubeId: string, kind: 'video' | 'audio'): string | undefined {
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return immediate(() => {
     const video = stmtMedia.get(youtubeId);
     let status = video?.[`${kind}_status`] as string | undefined;
     if (status && status !== 'ready') {
@@ -96,20 +87,18 @@ export function requestMedia(youtubeId: string, kind: 'video' | 'audio'): string
       if (job?.status === 'processing') {
         // Only the worker can change the stored status while it owns the job.
         status = 'downloading';
-      } else if (status === 'none' || status === 'expired') {
-        // A retry can be pending after the downloader reset its status to none.
+      } else {
+        // Repair legacy queued/downloading rows without a job, or a pending retry.
         if (!job) stmtEnqueue.run(type, JSON.stringify({ youtubeId }), 10);
-        status = 'queued';
-        const setStatus = kind === 'video' ? setVideoStatus : setAudioStatus;
-        setStatus(youtubeId, status);
+        if (status !== 'queued') {
+          status = 'queued';
+          const setStatus = kind === 'video' ? setVideoStatus : setAudioStatus;
+          setStatus(youtubeId, status);
+        }
       }
     }
-    db.exec('COMMIT');
     return status;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
 }
 
 // Each consumer owns its streak. Empty polls and cancelled Shorts do not count as starts.
@@ -125,7 +114,7 @@ export function createTake(group: Group) {
         | undefined;
       if (!row) return undefined;
       if (row.marked) {
-        stmtDeleteJobById.run(row.id);
+        stmtDiscardShort.run(row.id);
         continue;
       }
       highStarts = row.priority === 0 ? 0 : Math.min(highStarts + 1, HIGH_START_LIMIT);
@@ -149,7 +138,20 @@ export function fail(id: number, error: string): void {
 }
 
 export function resetStale(): void {
-  stmtResetStale.run();
+  immediate(() => {
+    stmtResetStale.run();
+    // At worker startup no downloads are running. Restore the UI from actual jobs
+    // without scheduling unsolicited downloads for abandoned legacy statuses.
+    // Unary + removes SQLite's TEXT affinity so both keys of idx_jobs_active_youtube
+    // can be used for the JSON expression lookup.
+    for (const kind of ['video', 'audio']) {
+      db.exec(`UPDATE videos SET ${kind}_status = CASE WHEN EXISTS (
+        SELECT 1 FROM jobs WHERE ${active} AND type = 'download_${kind}'
+          AND ${jobYoutubeId} = +videos.youtube_id
+      ) THEN 'queued' ELSE 'none' END
+      WHERE short_marked_at IS NULL AND ${kind}_status IN ('queued','downloading')`);
+    }
+  });
 }
 
 type RawJobAdminRow = {
@@ -188,19 +190,4 @@ export function getRecentJobs(limit = 200): JobAdminRow[] {
 export function getJobAdminById(jobId: number): JobAdminRow | undefined {
   const row = stmtGetJobById.get(jobId) as RawJobAdminRow | undefined;
   return row ? toJobAdminRow(row) : undefined;
-}
-
-export function deleteJobById(jobId: number): boolean {
-  const r = stmtDeleteJobById.run(jobId);
-  return r.changes > 0;
-}
-
-export function deleteJobsByYoutubeId(youtubeId: string): number {
-  const r = stmtDeleteJobsByYoutubeId.run(youtubeId);
-  return r.changes;
-}
-
-export function deleteDownloadJobsByYoutubeId(youtubeId: string): number {
-  const r = stmtDeleteDownloadJobsByYoutubeId.run(youtubeId);
-  return r.changes;
 }

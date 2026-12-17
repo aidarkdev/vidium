@@ -235,6 +235,27 @@ discarded Shorts do not. Restart clears the in-memory counter, preserving job pr
 for future consumers. The sequential selector excludes the reserved `fetch_metadata`
 type. This release does not enqueue it; `POST /api/video` remains synchronous.
 
+At worker startup interrupted jobs return to `pending` without consuming an attempt.
+For each non-Short video and audio status left at `queued` or `downloading`, the
+worker restores `queued` if the matching job exists and `none` otherwise. A manual
+download request can also recreate a missing job before the next restart.
+
+### Administrative queue actions
+
+- `POST /api/admin/job/delete` refuses `processing` jobs of every type. Deleting a
+  pending or failed media job clears only its own queued, downloading or expired
+  status, and only after the last active job for that kind and ID is gone. Deleting
+  completed history never resets media.
+- `POST /api/admin/video/delete` refuses any processing job for that YouTube ID.
+  `POST /api/admin/video/files/delete` and `POST /api/admin/video/status/reset`
+  conflict only with running video or audio downloads for the ID.
+- These conflicts return HTTP 409 `{"error":"job_processing"}` before changing
+  rows or files. Refresh the admin page after the job finishes. The server serializes
+  checks and mutations with worker claims using `BEGIN IMMEDIATE`. File actions
+  perform up to two synchronous local unlinks under that lock. SQLite cannot undo
+  an unlink: if the second file fails, the video row is retained for retry and
+  the first file's status is cleared unless a pending job still owns it.
+
 ## Optional YouTube Shorts cleaner
 
 When enabled, the worker checks each RSS-enabled channel with a valid `UC…` ID at startup and every 30 minutes thereafter. It reads YouTube's **unofficial** generated Atom feed at `playlist_id=UUSH` plus the channel ID without `UC`. This feed is not a guaranteed API: it exposes roughly 15 recent items and can return 503 (or other failures). Historical Shorts that never appear there may remain in the catalog. Failed, malformed or mismatched responses do not classify videos; absence from a successful feed never clears a classification.

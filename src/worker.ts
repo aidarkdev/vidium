@@ -119,7 +119,7 @@ export function createWorkerRuntime(
   let activeJobDrain: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;
   let activeShortsPoll: Promise<void> | undefined;
-  // An admin can delete a queue row while its download is still running.
+  // Track actual work independently of persisted jobs for both cleaners.
   const activeDownloads = new Map<number, string>();
   const intervalIds: unknown[] = [];
 

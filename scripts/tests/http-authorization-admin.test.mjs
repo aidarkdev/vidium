@@ -540,6 +540,96 @@ test('admin deletes a video, its jobs and files', async () => {
   assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count, 0);
 });
 
+test('processing jobs reject direct and related destructive requests before changing files or rows', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const channel = h.seedChannel({ name: 'busy' });
+  const conflict = async (path, json) => {
+    const response = await h.sameOrigin(`/api/admin/${path}`, { method: 'POST', cookie, json });
+    assert.deepEqual(await h.readJson(response, 409), { error: 'job_processing' });
+  };
+  for (const type of [
+    'download_video',
+    'download_audio',
+    'download_thumbnail',
+    'fetch_metadata',
+    'crawl_channel',
+  ]) {
+    const { youtubeId } = h.seedVideo({
+      channelId: channel.id,
+      videoStatus: 'ready',
+      audioStatus: 'downloading',
+    });
+    const job = h.seedJob({
+      type,
+      youtubeId: type === 'crawl_channel' ? undefined : youtubeId,
+      status: 'processing',
+    });
+    h.seedJob({ youtubeId, type: 'download_audio' });
+    const video = join(h.mediaDirectory, 'videos', `${youtubeId}.mp4`);
+    const audio = join(h.mediaDirectory, 'audio', `${youtubeId}.m4a`);
+    await writeFile(video, 'video');
+    await writeFile(audio, 'audio');
+    const before = h.mutableDatabaseSnapshot();
+    await conflict('job/delete', { jobId: job.id });
+    if (type !== 'crawl_channel') await conflict('video/delete', { youtubeId });
+    if (type === 'download_audio' || type === 'download_video') {
+      await conflict('video/files/delete', { youtubeId });
+      await conflict('video/status/reset', { youtubeId });
+    }
+    const after = h.mutableDatabaseSnapshot();
+    assert.deepEqual(after.jobs, before.jobs);
+    assert.deepEqual(after.videos, before.videos);
+    assert.equal(await readFile(video, 'utf8'), 'video');
+    assert.equal(await readFile(audio, 'utf8'), 'audio');
+  }
+});
+
+test('file deletion preserves pending media and ignores unrelated thumbnail processing', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const { youtubeId } = h.seedVideo({ channelId: 1, videoStatus: 'queued', audioStatus: 'ready' });
+  h.seedJob({ youtubeId });
+  h.seedJob({ youtubeId, type: 'download_thumbnail', status: 'processing' });
+  await writeFile(join(h.mediaDirectory, 'videos', `${youtubeId}.mp4`), 'partial');
+  await writeFile(join(h.mediaDirectory, 'audio', `${youtubeId}.m4a`), 'ready');
+  const response = await h.sameOrigin('/api/admin/video/files/delete', {
+    method: 'POST',
+    cookie,
+    json: { youtubeId },
+  });
+  assert.deepEqual(await h.readJson(response, 200), {
+    ok: true,
+    videoDeleted: true,
+    audioDeleted: true,
+  });
+  assert.deepEqual(
+    { ...h.db.prepare('SELECT video_status,audio_status FROM videos').get() },
+    { video_status: 'queued', audio_status: 'none' },
+  );
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM jobs').get().n, 2);
+});
+
+test('partial file deletion reports failure and retains the video for retry', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const { youtubeId } = h.seedVideo({
+    channelId: 1,
+    youtubeId: 'partial0001',
+    videoStatus: 'ready',
+    audioStatus: 'ready',
+  });
+  await writeFile(join(h.mediaDirectory, 'videos', `${youtubeId}.mp4`), 'video');
+  await mkdir(join(h.mediaDirectory, 'audio', `${youtubeId}.m4a`));
+  const response = await h.sameOrigin('/api/admin/video/delete', {
+    method: 'POST',
+    cookie,
+    json: { youtubeId },
+  });
+  assert.deepEqual(await h.readJson(response, 500), { error: 'file deletion failed' });
+  assert.deepEqual(
+    { ...h.db.prepare('SELECT video_status,audio_status FROM videos').get() },
+    { video_status: 'none', audio_status: 'ready' },
+  );
+});
+
 test('deleting a job resets its media status and explicit reset removes download jobs', async () => {
   const admin = h.seedUser({ login: 'reset-admin', role: 'admin' });
   const session = h.sessionCookie(admin);

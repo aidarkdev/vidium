@@ -20,11 +20,22 @@ async function postJson(url, body) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.ok) throw new Error(data.error || 'error');
+  if (!res.ok || !data.ok) throw new Error(data.error || 'error', { cause: res.status });
   return data;
 }
 
 const PROBLEM_STATUSES = new Set(['queued', 'downloading', 'expired']);
+
+function actionFailed(part, err, jobId) {
+  if (err.cause !== 409) return part.set('errorMessage', err.message || part.state.actions.error);
+  if (jobId) {
+    part.set(
+      'jobs',
+      part.state.jobs.map((job) => (job.id === jobId ? { ...job, status: 'processing' } : job)),
+    );
+  }
+  part.set('errorMessage', part.state.actions.jobProcessing);
+}
 
 function isProblemRow(row) {
   return PROBLEM_STATUSES.has(row.videoStatus) || PROBLEM_STATUSES.has(row.audioStatus);
@@ -97,7 +108,7 @@ export default {
         await postJson('/api/admin/video/files/delete', { youtubeId });
         part.set('eventReload', part.state.eventReload + 1);
       } catch (err) {
-        part.set('errorMessage', err.message || part.state.actions.error);
+        actionFailed(part, err);
       } finally {
         part.set('pendingAction', null);
       }
@@ -114,7 +125,7 @@ export default {
           part.state.downloadedVideos.filter((row) => row.youtubeId !== youtubeId),
         );
       } catch (err) {
-        part.set('errorMessage', err.message || part.state.actions.error);
+        actionFailed(part, err);
       } finally {
         part.set('pendingAction', null);
       }
@@ -140,7 +151,7 @@ export default {
           });
         }
       } catch (err) {
-        part.set('errorMessage', err.message || part.state.actions.error);
+        actionFailed(part, err, jobId);
       } finally {
         part.set('pendingAction', null);
       }
@@ -162,7 +173,7 @@ export default {
           statusSummary: applySummaryReset(part.state.statusSummary, beforeRow, data.resetStatus),
         });
       } catch (err) {
-        part.set('errorMessage', err.message || part.state.actions.error);
+        actionFailed(part, err);
       } finally {
         part.set('pendingAction', null);
       }
@@ -374,12 +385,13 @@ export default {
       );
     },
     pendingAction: (part, value) => {
-      for (const btn of part.root.querySelectorAll(
-        'button[data-action^="admin-delete-"], button[data-action="admin-reset-video-status"]',
-      )) {
+      for (const btn of part.root.querySelectorAll('button[data-pending-label]')) {
         btn.disabled = false;
+        btn.textContent = btn.dataset.pendingLabel;
+        delete btn.dataset.pendingLabel;
       }
       if (!value) return;
+      part.set('errorMessage', '');
       const selectorByAction = {
         files: `[data-action="admin-delete-files"][data-youtube-id="${CSS.escape(value.id)}"]`,
         job: `[data-action="admin-delete-job"][data-job-id="${value.id}"]`,
@@ -389,6 +401,7 @@ export default {
       const selector = selectorByAction[value.action];
       const btn = part.root.querySelector(selector);
       if (btn) {
+        btn.dataset.pendingLabel = btn.textContent;
         btn.disabled = true;
         btn.textContent =
           value.action === 'status' ? part.state.actions.resetting : part.state.actions.deleting;

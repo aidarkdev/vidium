@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 const temporaryDirectory = await mkdtemp(join(tmpdir(), 'vidium-worker-queue-test-'));
@@ -36,10 +37,8 @@ const {
   resetStale,
   getRecentJobs,
   getJobAdminById,
-  deleteJobById,
-  deleteJobsByYoutubeId,
-  deleteDownloadJobsByYoutubeId,
 } = await import('../../src/queue/repository.ts');
+const { deleteJobById, deleteMedia, resetMedia } = await import('../../src/queue/admin.ts');
 const { getRssChannels } = await import('../../src/lib/channel.ts');
 
 function jobs() {
@@ -288,15 +287,15 @@ test('deleteJobById removes only the requested job', () => {
   const target = insertRawJob({ payload: JSON.stringify({ youtubeId: 'target00001' }) });
   const other = insertRawJob({ payload: JSON.stringify({ youtubeId: 'other000001' }) });
 
-  assert.equal(deleteJobById(target), true);
-  assert.equal(deleteJobById(target), false);
+  assert.deepEqual(deleteJobById(target), { deleted: true, resetStatus: null });
+  assert.deepEqual(deleteJobById(target), { deleted: false, resetStatus: null });
   assert.deepEqual(
     jobs().map((job) => job.id),
     [other],
   );
 });
 
-test('deleteJobsByYoutubeId removes every target type and ignores other or malformed payloads', () => {
+test('video deletion removes every target type and ignores other or malformed payloads', () => {
   const target = 'target00001';
   for (const type of ['download_video', 'download_audio', 'download_thumbnail', 'crawl_channel']) {
     insertRawJob({ type, payload: JSON.stringify({ youtubeId: target }) });
@@ -304,15 +303,16 @@ test('deleteJobsByYoutubeId removes every target type and ignores other or malfo
   const other = insertRawJob({ payload: JSON.stringify({ youtubeId: 'other000001' }) });
   const malformed = insertRawJob({ payload: '{malformed' });
 
-  assert.equal(deleteJobsByYoutubeId(target), 4);
+  assert.equal(deleteMedia(target, 'video').jobsRemoved, 4);
   assert.deepEqual(
     jobs().map((job) => job.id),
     [other, malformed],
   );
 });
 
-test('deleteDownloadJobsByYoutubeId removes only target video and audio jobs', () => {
+test('reset removes only target video and audio jobs', () => {
   const target = 'target00001';
+  db.prepare("INSERT INTO videos(uid,youtube_id) VALUES ('reset',?)").run(target);
   insertRawJob({ type: 'download_video', payload: JSON.stringify({ youtubeId: target }) });
   insertRawJob({ type: 'download_audio', payload: JSON.stringify({ youtubeId: target }) });
   const thumbnail = insertRawJob({
@@ -326,11 +326,87 @@ test('deleteDownloadJobsByYoutubeId removes only target video and audio jobs', (
   const other = insertRawJob({ payload: JSON.stringify({ youtubeId: 'other000001' }) });
   const malformed = insertRawJob({ payload: '{malformed' });
 
-  assert.equal(deleteDownloadJobsByYoutubeId(target), 2);
+  assert.equal(resetMedia(target).jobsRemoved, 2);
   assert.deepEqual(
     jobs().map((job) => job.id),
     [thumbnail, crawl, other, malformed],
   );
+});
+
+test('a second connection cannot claim during deletion; a prior claim blocks deletion', (t) => {
+  const worker = new DatabaseSync(process.env.DB_PATH);
+  t.after(() => worker.close());
+  worker.exec('PRAGMA busy_timeout=0');
+  const claim = worker.prepare(claimSql('media', false));
+  const id = insertRawJob({});
+  let blocked = false;
+  db.function('try_claim', () => {
+    assert.throws(() => claim.get(), /locked/);
+    blocked = true;
+    return 0;
+  });
+  db.exec('CREATE TEMP TRIGGER race BEFORE DELETE ON jobs BEGIN SELECT try_claim(); END');
+  try {
+    assert.equal(deleteJobById(id).deleted, true);
+    assert.equal(blocked, true);
+    assert.equal(claim.get(), undefined);
+    const next = insertRawJob({});
+    assert.equal(claim.get().id, next);
+    assert.equal(deleteJobById(next), 'processing');
+    assert.equal(getJobAdminById(next).status, 'processing');
+  } finally {
+    db.exec('DROP TRIGGER race');
+  }
+});
+
+test('deletion respects other active jobs, history and rollback on status failure', () => {
+  const youtubeId = 'target00001';
+  const payload = JSON.stringify({ youtubeId });
+  db.prepare(`INSERT INTO videos(uid,youtube_id,video_status,audio_status)
+    VALUES ('target',?,'queued','ready')`).run(youtubeId);
+  const pending = insertRawJob({ payload });
+  const duplicate = insertRawJob({ payload });
+  assert.equal(deleteJobById(duplicate).resetStatus, null);
+  const audio = insertRawJob({ type: 'download_audio', payload, status: 'failed' });
+  assert.equal(deleteJobById(audio).resetStatus, null);
+  const history = insertRawJob({ payload, status: 'done' });
+  assert.equal(deleteJobById(history).resetStatus, null);
+  db.exec(`CREATE TEMP TRIGGER reject_reset BEFORE UPDATE ON videos
+    BEGIN SELECT RAISE(ABORT,'reset failed'); END`);
+  try {
+    assert.throws(() => deleteJobById(pending), /reset failed/);
+    assert.equal(getJobAdminById(pending).status, 'pending');
+  } finally {
+    db.exec('DROP TRIGGER reject_reset');
+  }
+  assert.equal(take().id, pending);
+  assert.equal(deleteJobById(insertRawJob({ payload, status: 'failed' })).resetStatus, null);
+  assert.deepEqual(
+    { ...db.prepare('SELECT video_status,audio_status FROM videos').get() },
+    { video_status: 'queued', audio_status: 'ready' },
+  );
+});
+
+test('startup reconciles stale media independently, ignoring marked Shorts and ready files', () => {
+  db.exec(`INSERT INTO videos(uid,youtube_id,video_status,audio_status,short_marked_at) VALUES
+    ('one','target00001','downloading','queued',NULL),
+    ('two','target00002','ready','downloading',NULL),
+    ('short','target00003','downloading','queued','2026')`);
+  insertRawJob({ payload: '{"youtubeId":"target00001"}', status: 'processing', attempts: 2 });
+  resetStale();
+  assert.deepEqual(
+    db
+      .prepare('SELECT video_status,audio_status FROM videos ORDER BY id')
+      .all()
+      .map((row) => [row.video_status, row.audio_status]),
+    [
+      ['queued', 'none'],
+      ['ready', 'none'],
+      ['downloading', 'queued'],
+    ],
+  );
+  assert.equal(jobs().length, 1);
+  assert.equal(jobs()[0].attempts, 1);
 });
 
 test('admin queue listing tolerates malformed JSON payloads', () => {

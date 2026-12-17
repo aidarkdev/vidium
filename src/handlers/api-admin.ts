@@ -1,26 +1,12 @@
 /** API handlers for administrative channel, video, tag, job, and user actions. */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { unlink } from 'node:fs/promises';
 import { addChannel } from '../catalog/add-channel.ts';
 import { addVideo } from '../catalog/add-video.ts';
-import { config } from '../config.ts';
 import { checkCsrf, json, readBody, requireAdminApi } from '../lib/http.ts';
 import { setUserRole, type UserRole } from '../lib/auth/auth.ts';
-import {
-  deleteDownloadJobsByYoutubeId,
-  deleteJobById,
-  deleteJobsByYoutubeId,
-  getJobAdminById,
-} from '../queue/repository.ts';
+import { deleteJobById, deleteMedia, resetMedia } from '../queue/admin.ts';
 import { isValidVideoId, parseChannelUrl, VIDEO_URL_RE } from '../lib/validation.ts';
-import {
-  deleteVideoByYoutubeId,
-  setAudioStatus,
-  setMediaStatusesNone,
-  setVideoStatus,
-} from '../lib/video-mutations.ts';
-import { getVideoByYoutubeId } from '../lib/video-queries.ts';
 import {
   MANUAL_CHANNEL_ID,
   deleteTag,
@@ -59,17 +45,6 @@ export async function handleSetShortsCleaner(
   const enabled = (data as { enabled: boolean }).enabled;
   setShortsCleanerEnabled(enabled);
   json(res, 200, { ok: true, enabled });
-}
-
-async function unlinkIfExists(path: string): Promise<boolean> {
-  try {
-    await unlink(path);
-    return true;
-  } catch (err) {
-    const e = err as { code?: string };
-    if (e.code === 'ENOENT') return false;
-    throw err;
-  }
 }
 
 export async function handleAddChannel(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -311,9 +286,10 @@ export async function handleDeleteTag(req: IncomingMessage, res: ServerResponse)
   json(res, 200, { ok: true, deleted, tag: data.tag });
 }
 
-export async function handleAdminDeleteVideoFiles(
+async function handleMediaAction(
   req: IncomingMessage,
   res: ServerResponse,
+  action: 'files' | 'video' | 'reset',
 ): Promise<void> {
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
@@ -324,61 +300,26 @@ export async function handleAdminDeleteVideoFiles(
   } catch {
     return json(res, 400, { error: 'invalid json' });
   }
-  if (!isValidVideoId(data.youtubeId)) return json(res, 400, { error: 'invalid request' });
+  if (!isValidVideoId(data?.youtubeId)) return json(res, 400, { error: 'invalid request' });
 
-  const videoDeleted = await unlinkIfExists(`${config.MEDIA_DIR}/videos/${data.youtubeId}.mp4`);
-  const audioDeleted = await unlinkIfExists(`${config.MEDIA_DIR}/audio/${data.youtubeId}.m4a`);
-  setMediaStatusesNone(data.youtubeId, { video: videoDeleted, audio: audioDeleted });
-
-  json(res, 200, { ok: true, videoDeleted, audioDeleted });
+  const result =
+    action === 'reset' ? resetMedia(data.youtubeId) : deleteMedia(data.youtubeId, action);
+  if (result === 'processing') return json(res, 409, { error: 'job_processing' });
+  if (result === 'not_found') return json(res, 404, { error: 'not found' });
+  if (result === 'file_error') return json(res, 500, { error: 'file deletion failed' });
+  json(res, 200, { ok: true, ...result });
 }
 
-export async function handleAdminDeleteVideo(
-  req: IncomingMessage,
-  res: ServerResponse,
-): Promise<void> {
-  if (!requireAdminApi(req, res)) return;
-  if (!checkCsrf(req, res)) return;
-
-  let data: { youtubeId: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
-  if (!isValidVideoId(data.youtubeId)) return json(res, 400, { error: 'invalid request' });
-
-  const videoDeleted = await unlinkIfExists(`${config.MEDIA_DIR}/videos/${data.youtubeId}.mp4`);
-  const audioDeleted = await unlinkIfExists(`${config.MEDIA_DIR}/audio/${data.youtubeId}.m4a`);
-  const videoRemoved = deleteVideoByYoutubeId(data.youtubeId);
-  const jobsRemoved = deleteJobsByYoutubeId(data.youtubeId);
-
-  json(res, 200, { ok: true, videoDeleted, audioDeleted, videoRemoved, jobsRemoved });
+export function handleAdminDeleteVideoFiles(req: IncomingMessage, res: ServerResponse) {
+  return handleMediaAction(req, res, 'files');
 }
 
-type ResetStatusResult = { youtubeId: string; statusType: 'video' | 'audio' };
-const RESETTABLE_MEDIA_STATUSES = new Set(['queued', 'downloading', 'expired']);
+export function handleAdminDeleteVideo(req: IncomingMessage, res: ServerResponse) {
+  return handleMediaAction(req, res, 'video');
+}
 
-function resetDownloadJobStatus(jobId: number): ResetStatusResult | null {
-  const job = getJobAdminById(jobId);
-  if (!job || job.status === 'done' || !job.youtubeId) return null;
-
-  const video = getVideoByYoutubeId(job.youtubeId);
-  if (!video) return null;
-
-  if (job.type === 'download_video') {
-    if (!RESETTABLE_MEDIA_STATUSES.has(video.videoStatus)) return null;
-    setVideoStatus(job.youtubeId, 'none');
-    return { youtubeId: job.youtubeId, statusType: 'video' };
-  }
-
-  if (job.type === 'download_audio') {
-    if (!RESETTABLE_MEDIA_STATUSES.has(video.audioStatus)) return null;
-    setAudioStatus(job.youtubeId, 'none');
-    return { youtubeId: job.youtubeId, statusType: 'audio' };
-  }
-
-  return null;
+export function handleAdminResetVideoStatus(req: IncomingMessage, res: ServerResponse) {
+  return handleMediaAction(req, res, 'reset');
 }
 
 export async function handleAdminDeleteJob(
@@ -395,44 +336,13 @@ export async function handleAdminDeleteJob(
     return json(res, 400, { error: 'invalid json' });
   }
 
-  if (!Number.isInteger(data.jobId) || data.jobId <= 0) {
+  if (!Number.isSafeInteger(data?.jobId) || data.jobId <= 0) {
     return json(res, 400, { error: 'invalid request' });
   }
 
-  const resetStatus = resetDownloadJobStatus(data.jobId);
-  const deleted = deleteJobById(data.jobId);
-  json(res, 200, { ok: true, deleted, resetStatus });
-}
-
-export async function handleAdminResetVideoStatus(
-  req: IncomingMessage,
-  res: ServerResponse,
-): Promise<void> {
-  if (!requireAdminApi(req, res)) return;
-  if (!checkCsrf(req, res)) return;
-
-  let data: { youtubeId: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
-
-  if (!isValidVideoId(data.youtubeId)) return json(res, 400, { error: 'invalid request' });
-
-  const video = getVideoByYoutubeId(data.youtubeId);
-  if (!video) return json(res, 404, { error: 'not found' });
-
-  const resetVideo = RESETTABLE_MEDIA_STATUSES.has(video.videoStatus);
-  const resetAudio = RESETTABLE_MEDIA_STATUSES.has(video.audioStatus);
-  setMediaStatusesNone(data.youtubeId, { video: resetVideo, audio: resetAudio });
-  const jobsRemoved = deleteDownloadJobsByYoutubeId(data.youtubeId);
-
-  json(res, 200, {
-    ok: true,
-    resetStatus: { youtubeId: data.youtubeId, resetVideo, resetAudio },
-    jobsRemoved,
-  });
+  const result = deleteJobById(data.jobId);
+  if (result === 'processing') return json(res, 409, { error: 'job_processing' });
+  json(res, 200, { ok: true, ...result });
 }
 
 export async function handleAdminSetUserRole(

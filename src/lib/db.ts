@@ -13,6 +13,19 @@ import { initializeJobs } from '../queue/schema.ts';
 
 export const db: DatabaseSync = new DatabaseSync(config.DB_PATH);
 
+// Only synchronous work: never yield the shared connection inside a transaction.
+export function immediate<T>(work: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 // ── Connection PRAGMAs ────────────────────────────────────────────────────────
 
 db.exec(`
