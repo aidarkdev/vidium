@@ -61,6 +61,7 @@ declare namespace NodeJS {
   }
 
   interface ReadableStream {
+    destroy(): this;
     on(event: 'data', listener: (chunk: Buffer) => void): this;
     on(event: 'error', listener: (error: Error) => void): this;
   }

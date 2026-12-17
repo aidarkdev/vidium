@@ -36,6 +36,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
     if (args.includes('--playlist-items')) {
       check('--playlist-items', '2:15');
       if (!args.includes('--dump-single-json') || !args.includes('--ignore-errors')) process.exit(9);
+      if (args.at(-1).includes('@large')) process.stdout.write(' '.repeat(32 * 1024 ** 2));
       console.log(JSON.stringify({channel_id:'channel',entries:[
         null, {id:'abcdefghijk',title:'Title',upload_date:'20260401',duration:45},
         {id:'abcdefghijl',webpage_url:'https://www.youtube.com/shorts/abcdefghijl'}
@@ -49,6 +50,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
       console.log(JSON.stringify({chapters:[null,{title:' Intro ',start_time:0,end_time:5.5}]}));
     } else {
       console.error(args.join(' '));
+      console.error(process.env.TEST_DIAGNOSTIC);
       console.log(process.env.YTDLP_PROXY);
       if (args.at(-1).endsWith('k')) process.exitCode = 3;
     }
@@ -64,6 +66,26 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   });
   assert.equal(await downloadVideo('abcdefghijk', dir), 42);
   assert.deepEqual(await fetchChapters('abcdefghijk'), [{ title: 'Intro', start: 0, end: 5 }]);
-  await assert.rejects(fetchMeta('abcdefghijk'), { message: 'yt-dlp exited with code 3' });
+  for (const [diagnostic, category] of [
+    ['ProxyError: Connection refused', 'proxy_connection_failed'],
+    ['The provided YouTube account cookies are no longer valid', 'cookies_expired_or_invalid'],
+    ['Sign in to confirm you’re not a bot', 'authentication_required'],
+    ['HTTP Error 429: Too Many Requests', 'rate_limited'],
+    ['Requested format is not available', 'format_unavailable'],
+    ['No supported JavaScript runtime could be found', 'js_runtime_error'],
+    ['Video unavailable', 'video_unavailable'],
+    ['Connection reset by peer', 'network_error'],
+    ['Something unexpected', 'unknown_error'],
+  ]) {
+    process.env.TEST_DIAGNOSTIC = `ERROR: ${diagnostic} https://example.org/?sig=secret`;
+    await assert.rejects(fetchMeta('abcdefghijk'), {
+      message: `yt-dlp exited with code 3: ${category}`,
+    });
+  }
   await assert.rejects(fetchMeta('abcdefghijl'), { message: 'yt-dlp returned invalid JSON' });
+  const warn = t.mock.method(console, 'warn', () => {});
+  await crawlChannel('https://www.youtube.com/@large', 2, 15);
+  assert.equal(warn.mock.callCount(), 1);
+  const [message] = warn.mock.calls[0].arguments;
+  assert.match(message, /^yt-dlp large stdout: 33554\d{3} bytes \(limit 268435456\)$/);
 });

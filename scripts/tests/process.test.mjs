@@ -97,6 +97,55 @@ test('stop is idempotent and lets the child exit gracefully', async () => {
   child.stop();
 });
 
+test('Linux timeout stops waiting for inherited pipes after the leader exits', {
+  skip: process.platform !== 'linux',
+  timeout: 4000,
+}, async () => {
+  const helper = `
+    process.stdout.on('error', () => process.exit(0));
+    setInterval(() => process.stdout.write('.'), 50);
+    setTimeout(() => process.exit(1), 6000);
+  `;
+  await assert.rejects(
+    run(
+      `
+    const helper = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(helper)}], {
+      detached: true, stdio: ['ignore', 'inherit', 'inherit']
+    });
+    helper.unref();
+  `,
+      { timeoutMs: 500, tolerant: true },
+    ),
+    /timed out/,
+  );
+});
+
+test('Linux stop rejects when a detached helper keeps the pipes open', {
+  skip: process.platform !== 'linux',
+  timeout: 4000,
+}, async (t) => {
+  const child = startProcess(
+    node,
+    [
+      '-e',
+      `
+    const helper = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 6000)'], {
+      detached: true, stdio: ['ignore', 'inherit', 'inherit']
+    });
+    console.log(helper.pid);
+  `,
+    ],
+    { graceMs: 100 },
+  );
+  const [data] = await once(child.stdout, 'data');
+  const pid = Number(data.toString());
+  assert.ok(pid > 1);
+  t.after(() => process.kill(pid, 'SIGKILL'));
+  child.stop();
+  await assert.rejects(child.completed, /did not close its streams/);
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed);
+});
+
 test('Linux stop kills a resistant helper even after its leader and pipes close', {
   skip: process.platform !== 'linux',
   timeout: 6000,

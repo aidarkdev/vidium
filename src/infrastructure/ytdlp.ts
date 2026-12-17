@@ -61,11 +61,53 @@ function youtubeLangArgs(): string[] {
 
 const download = { timeoutMs: 6 * 3600_000, maxStdoutBytes: 64 * 1024 };
 const metadata = { timeoutMs: 120_000, maxStdoutBytes: 16 * 1024 ** 2 };
-const crawl = { timeoutMs: 3600_000, maxStdoutBytes: 256 * 1024 ** 2, tolerant: true };
+const crawl = {
+  timeoutMs: 3600_000,
+  maxStdoutBytes: 256 * 1024 ** 2,
+  warnStdoutBytes: 32 * 1024 ** 2,
+  tolerant: true,
+};
 
-function run(args: string[], limits: typeof download & { tolerant?: boolean }) {
-  // yt-dlp diagnostics can echo credentials and signed URLs into worker logs.
-  return runProcess('yt-dlp', [...baseArgs(), ...args], { ...limits, hideStderr: true });
+// Only fixed labels may reach logs or job errors, never matched text or URLs.
+function classifyStderr(tail: string): string {
+  if (
+    /ProxyError|unable to connect to proxy|proxy connection failed|SOCKS\d? (?:proxy )?error|407 Proxy Authentication Required/i.test(
+      tail,
+    )
+  ) {
+    return 'proxy_connection_failed';
+  }
+  if (
+    /cookies?.{0,60}(?:expired|no longer valid|invalid)|invalid cookies?|does not look like a Netscape format cookies file/i.test(
+      tail,
+    )
+  ) {
+    return 'cookies_expired_or_invalid';
+  }
+  if (/HTTP Error 429|too many requests|rate.limit exceeded/i.test(tail)) return 'rate_limited';
+  if (/requested format (?:is )?not available|no video formats found/i.test(tail))
+    return 'format_unavailable';
+  if (
+    /no supported JavaScript runtime|(?:JS|JavaScript) runtime.{0,60}(?:failed|not found|unavailable)/i.test(
+      tail,
+    )
+  )
+    return 'js_runtime_error';
+  if (/sign in to confirm|login required|authentication required|sign in to view/i.test(tail))
+    return 'authentication_required';
+  if (/video (?:is )?unavailable|private video|video has been removed/i.test(tail))
+    return 'video_unavailable';
+  if (
+    /connection (?:refused|reset|timed out)|network is unreachable|temporary failure in name resolution|read timed out/i.test(
+      tail,
+    )
+  )
+    return 'network_error';
+  return 'unknown_error';
+}
+
+function run(args: string[], limits: typeof download | typeof crawl) {
+  return runProcess('yt-dlp', [...baseArgs(), ...args], { ...limits, classifyStderr });
 }
 
 function parseOutput(raw: string) {

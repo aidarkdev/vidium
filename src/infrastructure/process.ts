@@ -25,7 +25,9 @@ export function startProcess(binary: string, args: string[], options: ProcessOpt
   let stopping = false;
   let finished = false;
   let escalation: unknown;
-  let afterEscalation: (() => void) | undefined;
+  let drainTimer: unknown;
+  let closed: Exit | undefined;
+  let finish: () => void;
   let failure: Error | undefined;
 
   function send(sig: string | 0): boolean {
@@ -41,6 +43,16 @@ export function startProcess(binary: string, args: string[], options: ProcessOpt
     }
   }
 
+  function limitDrain() {
+    // A helper outside our process group may keep inherited pipes open indefinitely.
+    drainTimer = setTimeout(() => {
+      failure ??= new Error(`${binary} did not close its streams after stop`);
+      stdout.destroy();
+      stderr.destroy();
+      finish();
+    }, 500);
+  }
+
   function stop() {
     if (finished || stopping) return;
     stopping = true;
@@ -48,8 +60,12 @@ export function startProcess(binary: string, args: string[], options: ProcessOpt
       escalation = setTimeout(() => {
         escalation = undefined;
         send('SIGKILL');
-        afterEscalation?.();
+        if (closed) finish();
+        else limitDrain();
       }, graceMs);
+    } else {
+      // The leader may have exited before the timeout fired.
+      limitDrain();
     }
   }
 
@@ -59,6 +75,15 @@ export function startProcess(binary: string, args: string[], options: ProcessOpt
   }
 
   const completed = new Promise<Exit>((resolve, reject) => {
+    finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(escalation);
+      clearTimeout(drainTimer);
+      signal?.removeEventListener('abort', abort);
+      if (failure) reject(failure);
+      else if (closed) resolve(closed);
+    };
     function fail(err: NodeJS.ErrnoException) {
       // Raw spawn errors include spawnargs, which may contain proxy credentials.
       failure ??= new Error(`${binary} process error: ${err.code ?? 'I/O failure'}`);
@@ -73,19 +98,10 @@ export function startProcess(binary: string, args: string[], options: ProcessOpt
       if (grouped && send(0)) stop();
     });
     child.on('close', (code, exitSignal) => {
-      function finish() {
-        finished = true;
-        signal?.removeEventListener('abort', abort);
-        if (failure) reject(failure);
-        else resolve({ code, signal: exitSignal });
-      }
+      closed = { code, signal: exitSignal };
       // Helpers with independent stdio do not delay 'close'.
-      if (grouped && escalation && send(0)) {
-        afterEscalation = finish;
-      } else {
-        clearTimeout(escalation);
-        finish();
-      }
+      if (grouped && escalation && send(0)) return;
+      finish();
     });
   });
   return { pid, stdout, stderr, completed, stop };
@@ -95,7 +111,8 @@ interface RunOptions extends ProcessOptions {
   timeoutMs: number;
   maxStdoutBytes: number;
   tolerant?: boolean;
-  hideStderr?: boolean;
+  classifyStderr?: (tail: string) => string;
+  warnStdoutBytes?: number;
 }
 
 const stderrBytes = 16 * 1024;
@@ -122,18 +139,26 @@ export async function runProcess(
     else chunks.push(chunk);
   });
   child.stderr.on('data', (chunk) => {
-    if (!options.hideStderr) tail = Buffer.concat([tail, chunk]).subarray(-stderrBytes);
+    tail = Buffer.concat([tail, chunk]).subarray(-stderrBytes);
   });
   try {
     const { code, signal } = await child.completed;
     if (failure) throw failure;
     if (signal) throw new Error(`${binary} terminated by ${signal}`);
-    const output = Buffer.concat(chunks).toString('utf8').trim();
+    if (options.warnStdoutBytes && size >= options.warnStdoutBytes) {
+      console.warn(`${binary} large stdout: ${size} bytes (limit ${options.maxStdoutBytes})`);
+    }
+    const bytes = Buffer.concat(chunks);
+    chunks.length = 0;
+    const output = bytes.toString('utf8').trim();
     if (code !== 0 && !(options.tolerant && output)) {
-      const detail = tail.toString('utf8').trim();
+      const diagnostic = tail.toString('utf8').trim();
+      const detail = options.classifyStderr ? options.classifyStderr(diagnostic) : diagnostic;
       throw new Error(`${binary} exited with code ${code}${detail ? `: ${detail}` : ''}`);
     }
     return output;
+  } catch (err) {
+    throw failure ?? err;
   } finally {
     clearTimeout(timer);
   }
