@@ -37,7 +37,7 @@ const {
   removeShortFiles,
   finishShortCleanup,
 } = await import('../../src/lib/shorts-cleaner.ts');
-const { fetchShortsFeed } = await import('../../src/lib/rss.ts');
+const { fetchShortsFeed } = await import('../../src/infrastructure/rss.ts');
 
 test.after(async () => {
   db.close();

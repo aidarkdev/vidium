@@ -35,7 +35,7 @@ import {
   setChannelRssEnabled,
   setChannelTags,
 } from '../lib/channel.ts';
-import { fetchMeta } from '../lib/ytdlp.ts';
+import { fetchMeta } from '../infrastructure/ytdlp.ts';
 import { setShortsCleanerEnabled } from '../lib/shorts-cleaner.ts';
 
 export async function handleSetShortsCleaner(

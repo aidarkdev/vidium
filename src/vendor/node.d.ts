@@ -15,9 +15,11 @@ interface FetchResponse {
 
 declare function fetch(url: string, init?: Record<string, unknown>): Promise<FetchResponse>;
 
-// biome-ignore lint/complexity/noStaticOnlyClass: ambient declaration for Web API
 declare class AbortSignal {
   static timeout(ms: number): AbortSignal;
+  throwIfAborted(): void;
+  addEventListener(event: 'abort', listener: () => void, options: { once: boolean }): void;
+  removeEventListener(event: 'abort', listener: () => void): void;
 }
 
 declare const console: {
@@ -37,6 +39,8 @@ declare const process: {
   env: Record<string, string | undefined>;
   argv: string[];
   execPath: string;
+  platform: string;
+  kill(pid: number, signal: string | 0): boolean;
   cwd(): string;
   on(event: 'SIGTERM' | 'SIGINT', listener: () => void): void;
   exit(code?: number): never;
@@ -46,6 +50,7 @@ declare class Buffer {
   static concat(buffers: Buffer[]): Buffer;
   static from(data: string, encoding?: string): Buffer;
   static from(data: Buffer | ArrayBuffer): Buffer;
+  subarray(start: number): Buffer;
   toString(encoding?: string): string;
   length: number;
 }
@@ -56,7 +61,9 @@ declare namespace NodeJS {
   }
 
   interface ReadableStream {
+    destroy(): this;
     on(event: 'data', listener: (chunk: Buffer) => void): this;
+    on(event: 'error', listener: (error: Error) => void): this;
   }
 }
 
@@ -116,13 +123,26 @@ declare module 'node:sqlite' {
 
 declare module 'node:child_process' {
   interface ChildProcess {
+    pid?: number;
+    kill(signal: string): boolean;
     stdout: NodeJS.ReadableStream;
     stderr: NodeJS.ReadableStream;
-    on(event: 'close', listener: (code: number | null) => void): this;
+    on(
+      event: 'close' | 'exit',
+      listener: (code: number | null, signal: string | null) => void,
+    ): this;
     on(event: 'error', listener: (err: Error) => void): this;
   }
 
-  function spawn(command: string, args?: string[]): ChildProcess;
+  function spawn(
+    command: string,
+    args?: string[],
+    options?: {
+      detached: boolean;
+      shell: false;
+      stdio: ['ignore', 'pipe', 'pipe'];
+    },
+  ): ChildProcess;
 
   export { spawn, ChildProcess };
 }

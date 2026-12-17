@@ -7,7 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const moduleUrl = new URL('../../src/lib/ytdlp.ts', import.meta.url).href;
+const moduleUrl = new URL('../../src/infrastructure/ytdlp.ts', import.meta.url).href;
 
 test('audio download remuxes DASH losslessly and preserves the source on failure', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vidium-audio-remux-'));
