@@ -28,7 +28,7 @@ const { insertVideos } = await import('../../src/lib/video-mutations.ts');
 const { getVideoPage, getVideoByUid, getNewVideosSince } = await import(
   '../../src/lib/video-queries.ts'
 );
-const { enqueue, resetStale, cancelPendingShorts } = await import('../../src/lib/queue.ts');
+const { enqueue, resetStale, cancelPendingShorts } = await import('../../src/queue/repository.ts');
 const {
   shortsCleanerEnabled,
   setShortsCleanerEnabled,

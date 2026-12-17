@@ -1,6 +1,6 @@
 import { fetchMeta } from '../infrastructure/ytdlp.ts';
 import { MANUAL_CHANNEL_ID } from '../lib/channel.ts';
-import { enqueue } from '../lib/queue.ts';
+import { enqueue } from '../queue/repository.ts';
 import {
   insertVideos,
   setAudioStatus,

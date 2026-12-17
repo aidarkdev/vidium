@@ -384,6 +384,53 @@ test('none and expired media queue once while queued, downloading, and ready are
   }
 });
 
+test('manual requests promote pending media only, including retries, without duplicates', async () => {
+  const channel = h.seedChannel({ name: 'priority', guestVisible: true });
+  const { uid, youtubeId } = h.seedVideo({ channelId: channel.id, videoStatus: 'queued' });
+  const pending = h.seedJob({ youtubeId });
+  const retry = h.seedJob({ youtubeId, type: 'download_audio', attempts: 1 });
+  const request = async (type) =>
+    h.readJson(await h.noOrigin('/api/download', { method: 'POST', json: { uid, type } }), 200);
+  const rows = () =>
+    h.db
+      .prepare('SELECT id,priority,attempts FROM jobs ORDER BY id')
+      .all()
+      .map(({ id, priority, attempts }) => [id, priority, attempts]);
+  assert.equal((await request('video')).status, 'queued');
+  assert.deepEqual(rows(), [
+    [pending.id, 10, 0],
+    [retry.id, 0, 1],
+  ]);
+  assert.equal((await request('audio')).status, 'queued');
+  assert.deepEqual(rows(), [
+    [pending.id, 10, 0],
+    [retry.id, 10, 1],
+  ]);
+  h.db.prepare("UPDATE jobs SET status='processing', priority=0 WHERE id=?").run(pending.id);
+  h.db.prepare("UPDATE videos SET video_status='downloading' WHERE uid=?").run(uid);
+  assert.equal((await request('video')).status, 'downloading');
+  assert.deepEqual(rows(), [
+    [pending.id, 0, 0],
+    [retry.id, 10, 1],
+  ]);
+});
+
+test('two manual requests create one priority 10 job', async () => {
+  const channel = h.seedChannel({ name: 'double', guestVisible: true });
+  const { uid } = h.seedVideo({ channelId: channel.id });
+  const send = () => h.noOrigin('/api/download', { method: 'POST', json: { uid, type: 'audio' } });
+  for (const response of await Promise.all([send(), send()])) {
+    assert.deepEqual(await h.readJson(response, 200), { ok: true, status: 'queued' });
+  }
+  assert.deepEqual(
+    h.db
+      .prepare('SELECT priority FROM jobs')
+      .all()
+      .map((row) => row.priority),
+    [10],
+  );
+});
+
 test('play rejects invalid JSON, uid/kind, and missing videos without changing SQLite', async () => {
   const before = h.mutableDatabaseSnapshot();
   assert.deepEqual(

@@ -26,6 +26,10 @@ Object.assign(process.env, {
 const { db } = await import('../../src/lib/db.ts');
 const {
   enqueue,
+  createTake,
+  claimSql,
+  activeJobSql,
+  requestMedia,
   take,
   complete,
   fail,
@@ -35,7 +39,7 @@ const {
   deleteJobById,
   deleteJobsByYoutubeId,
   deleteDownloadJobsByYoutubeId,
-} = await import('../../src/lib/queue.ts');
+} = await import('../../src/queue/repository.ts');
 const { getRssChannels } = await import('../../src/lib/channel.ts');
 
 function jobs() {
@@ -60,9 +64,120 @@ function insertRawJob({
 test.beforeEach(() => {
   db.exec(`
     DELETE FROM jobs;
+    DELETE FROM videos;
     DELETE FROM channels WHERE id != 1;
     DELETE FROM sqlite_sequence WHERE name IN ('jobs', 'channels');
   `);
+});
+
+test('group claims use the ordered partial indexes on a large mixed queue', () => {
+  db.exec(`
+    WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < 10000)
+    INSERT INTO jobs(type,payload,priority)
+      SELECT CASE WHEN i%2=0 THEN 'download_thumbnail' ELSE 'download_audio' END,
+        json_object('youtubeId', printf('%011d',i)), CASE WHEN i%10=1 THEN 10 ELSE 0 END FROM ids;
+    INSERT INTO jobs(type) VALUES ('crawl_channel');
+  `);
+  function plan(sql) {
+    return db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all()
+      .map((row) => row.detail)
+      .join('\n');
+  }
+  for (const group of ['catalog', 'media', 'thumbnail', 'sequential']) {
+    for (const normalOnly of [false, true]) {
+      const details = plan(claimSql(group, normalOnly));
+      assert.match(details, new RegExp(`INDEX idx_jobs_${group} `));
+      assert.doesNotMatch(details, /SCAN jobs|TEMP B-TREE/);
+    }
+  }
+  assert.match(plan(activeJobSql), /idx_jobs_active_youtube/);
+  const catalog = createTake('catalog');
+  assert.equal(catalog().type, 'crawl_channel');
+  assert.equal(catalog(), undefined);
+  assert.equal(createTake('thumbnail')().id, 2);
+  assert.equal(createTake('media')().id, 1);
+});
+
+test('five high starts force one FIFO normal start per consumer, even after empty polls', () => {
+  const media = createTake('media');
+  const catalog = createTake('catalog');
+  const high = db.prepare('INSERT INTO jobs(type,priority) VALUES (?,10)');
+  for (let i = 0; i < 7; i++) high.run('download_audio');
+  const normal = insertRawJob({ type: 'download_video' });
+  db.exec("UPDATE jobs SET created_at='2026-01-01'");
+  assert.deepEqual(
+    Array.from({ length: 6 }, () => media().id),
+    [1, 2, 3, 4, 5, normal],
+  );
+  assert.equal(media().id, 6);
+  assert.equal(media().id, 7);
+  for (let i = 0; i < 4; i++) {
+    high.run('download_video');
+    assert.equal(media().type, 'download_video');
+  }
+  assert.equal(media(), undefined);
+  high.run('download_video');
+  enqueue('download_audio', {});
+  enqueue('crawl_channel', {});
+  high.run('fetch_metadata');
+  assert.equal(catalog().type, 'fetch_metadata');
+  assert.equal(media().type, 'download_audio');
+  assert.equal(media().type, 'download_video');
+});
+
+test('sequential worker skips metadata; cancelled Shorts do not consume high starts', () => {
+  const youtubeId = 'short000001';
+  db.prepare("INSERT INTO videos(uid,youtube_id,short_marked_at) VALUES ('short',?,'2025')").run(
+    youtubeId,
+  );
+  const payload = JSON.stringify({ youtubeId });
+  const metadata = insertRawJob({ type: 'fetch_metadata', payload });
+  insertRawJob({ payload });
+  for (let i = 0; i < 6; i++) insertRawJob({});
+  db.exec('UPDATE jobs SET priority=10');
+  const normal = insertRawJob({ type: 'crawl_channel' });
+  const claim = createTake('sequential');
+  assert.deepEqual(
+    Array.from({ length: 6 }, () => claim().id),
+    [3, 4, 5, 6, 7, normal],
+  );
+  assert.equal(getJobAdminById(2), undefined);
+  assert.equal(createTake('catalog')().id, metadata);
+  fail(metadata, 'retry');
+  assert.equal(getJobAdminById(metadata).status, 'pending');
+});
+
+test('priority survives retry and recovery; a newly marked Short cannot retry', () => {
+  const youtubeId = 'retry000001';
+  db.prepare("INSERT INTO videos(uid,youtube_id) VALUES ('retry',?)").run(youtubeId);
+  enqueue('download_audio', {});
+  requestMedia(youtubeId, 'video');
+  const claim = createTake('sequential');
+  const job = claim();
+  assert.equal(job.type, 'download_video');
+  fail(job.id, 'network');
+  assert.equal(claim().id, job.id);
+  resetStale();
+  assert.equal(claim().id, job.id);
+  db.exec("UPDATE videos SET short_marked_at='2025'");
+  fail(job.id, 'network');
+  assert.equal(getJobAdminById(job.id).status, 'failed');
+  assert.equal(getJobAdminById(job.id).attempts, 2);
+});
+
+test('failed status write rolls back the new manual job', () => {
+  db.exec(`INSERT INTO videos(uid,youtube_id) VALUES ('rollback','rollback001');
+    CREATE TRIGGER reject_status BEFORE UPDATE OF audio_status ON videos
+      BEGIN SELECT RAISE(ABORT,'write failed'); END;`);
+  try {
+    assert.throws(() => requestMedia('rollback001', 'audio'), /write failed/);
+    assert.deepEqual(jobs(), []);
+    assert.equal(db.prepare('SELECT audio_status FROM videos').get().audio_status, 'none');
+  } finally {
+    db.exec('DROP TRIGGER reject_status');
+  }
 });
 
 test('queue takes enqueued jobs in FIFO order, including equal timestamps', () => {

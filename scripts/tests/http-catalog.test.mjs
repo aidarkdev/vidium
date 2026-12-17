@@ -9,7 +9,7 @@ const { runChannelCrawl } = await import('../../src/catalog/crawler.ts');
 const { pollRss } = await import('../../src/catalog/rss-reader.ts');
 const channels = await import('../../src/lib/channel.ts');
 const videos = await import('../../src/lib/video-mutations.ts');
-const { enqueue } = await import('../../src/lib/queue.ts');
+const { enqueue } = await import('../../src/queue/repository.ts');
 
 test.beforeEach(() => h.cleanDatabase());
 test.after(() => h.close());

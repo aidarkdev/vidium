@@ -195,6 +195,30 @@ scripts/deploy.sh root@<VPS_IP>
 
 The script builds static assets before changing the VPS, rsyncs server code and the prepared assets, restarts `vidium-server` and `vidium-worker`, verifies both units and the local HTTP endpoint, then writes the deployed commit to `/opt/vidium/.deployed-revision`. The source rsync deletes stale files only inside the allowlisted deploy set; excluded persistent files and directories such as `.env`, `data/`, and `media/` are not deleted.
 
+## Queue priority upgrade (stage 8.1)
+
+Fresh installs create the current `jobs` table. On an existing host, schedule a
+maintenance window, stop incoming requests and stop both application units. Check
+free space for a table rebuild, indexes and WAL. With all writers stopped, checkpoint
+the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`), verify `PRAGMA quick_check` returns `ok`
+and save a consistent SQLite backup and the deployed revision. Record job counts
+by status. No environment or unit changes are required.
+
+Use the normal checked full deploy. The first application connection rebuilds the
+legacy table and creates indexes in one `BEGIN IMMEDIATE` transaction. Both units
+check the schema under the same lock. Old rows retain their IDs, payloads, attempts,
+errors and timestamps, with `priority = 0` and `result = NULL`. Verify both services,
+`PRAGMA quick_check`, the new columns and a manual download before reopening traffic.
+Account for normal worker recovery and processing when comparing job counts.
+
+For a code rollback, stop traffic and both units and verify
+`SELECT count(*) FROM jobs WHERE type='fetch_metadata'` returns zero before running
+the previous worker. Stage 8.1 never creates those jobs. The previous code accepts
+the additional columns and ignores priority; keep the upgraded table for a code-only
+rollback. For an exact schema rollback restore the matching stopped database backup
+and previous revision together, without reusing newer WAL/SHM files. Restoring the
+backup loses changes since the snapshot.
+
 ## One-time Shorts timestamp upgrade
 
 Fresh and migrated databases use `videos.short_marked_at`. For a database that

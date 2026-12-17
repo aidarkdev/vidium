@@ -24,6 +24,8 @@ function strings(lang: string): Record<string, string> {
     downloadVideo: t(lang, 'card.download.video'),
     downloadAudio: t(lang, 'card.download.audio'),
     queued: t(lang, 'card.queued'),
+    promoteVideo: t(lang, 'card.promote.video'),
+    promoteAudio: t(lang, 'card.promote.audio'),
     downloading: t(lang, 'card.downloading'),
     previous: t(lang, 'feed.page.previous'),
     next: t(lang, 'feed.page.next'),

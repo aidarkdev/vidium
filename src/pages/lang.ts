@@ -66,6 +66,8 @@ const strings: Record<Lang, Record<string, string>> = {
     'card.download.video': 'Will watch',
     'card.download.audio': 'Will listen',
     'card.queued': 'Queued',
+    'card.promote.video': 'Raise video download priority',
+    'card.promote.audio': 'Raise audio download priority',
     'card.downloading': 'Downloading',
 
     // Feed
@@ -239,6 +241,8 @@ const strings: Record<Lang, Record<string, string>> = {
     'card.download.video': 'Буду смотреть',
     'card.download.audio': 'Буду слушать',
     'card.queued': 'В очереди',
+    'card.promote.video': 'Повысить приоритет загрузки видео',
+    'card.promote.audio': 'Повысить приоритет загрузки аудио',
     'card.downloading': 'Загружается',
 
     // Feed

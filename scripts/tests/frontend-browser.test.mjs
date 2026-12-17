@@ -1304,7 +1304,39 @@ browserTest('feed card download patches the card, local queue, and polling ids',
   assert.equal(result.state.localQueueItems[0].uid, UID_ONE);
   assert.equal(result.stored[0].status, 'queued');
   assert.equal(result.events, 1);
-  assert.equal(await page.locator(`[data-id="${UID_ONE}"] .btn-pending`).textContent(), 'Queued');
+  assert.equal(await page.locator(`[data-id="${UID_ONE}"] .btn-queued`).textContent(), 'Queued ↑');
+});
+
+browserTest('queued video and audio can be promoted until downloading starts', async (page) => {
+  const requests = [];
+  const status = { video: 'queued', audio: 'queued' };
+  await page.route('**/api/status?*', (route) => route.fulfill({ json: { [UID_ONE]: status } }));
+  await page.route('**/api/download', (route) => {
+    const request = route.request();
+    const body = request.postDataJSON();
+    requests.push([request.method(), body]);
+    status[body.type] = 'downloading';
+    return route.fulfill({ json: { ok: true, status: 'downloading' } });
+  });
+  await mountRealPart(page, {
+    partName: 'feed-card-pager',
+    id: 'feed-card-pager',
+    state: feedPagerState({ cards: [card({ videoStatus: 'queued', audioStatus: 'queued' })] }),
+  });
+  for (const type of ['video', 'audio']) {
+    const title = `Raise ${type} download priority`;
+    const button = page.getByRole('button', { name: `Queued: ${title}` });
+    assert.equal(await button.getAttribute('title'), title);
+    await button.click();
+    const pending = page.locator(`span.btn-pending[data-type="${type}"]`);
+    await pending.waitFor();
+    assert.equal(await pending.getAttribute('data-action'), null);
+    assert.equal(await button.count(), 0);
+  }
+  assert.deepEqual(requests, [
+    ['POST', { uid: UID_ONE, type: 'video' }],
+    ['POST', { uid: UID_ONE, type: 'audio' }],
+  ]);
 });
 
 browserTest(

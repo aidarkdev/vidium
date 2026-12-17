@@ -12,7 +12,7 @@ import {
   deleteJobById,
   deleteJobsByYoutubeId,
   getJobAdminById,
-} from '../lib/queue.ts';
+} from '../queue/repository.ts';
 import { isValidVideoId, parseChannelUrl, VIDEO_URL_RE } from '../lib/validation.ts';
 import {
   deleteVideoByYoutubeId,

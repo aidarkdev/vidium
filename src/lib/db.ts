@@ -9,6 +9,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.ts';
+import { initializeJobs } from '../queue/schema.ts';
 
 export const db: DatabaseSync = new DatabaseSync(config.DB_PATH);
 
@@ -77,21 +78,6 @@ db.exec(`
     chapters_json TEXT   NOT NULL DEFAULT '[]'
   );
 
-  CREATE TABLE IF NOT EXISTS jobs (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    type       TEXT    NOT NULL
-                 CHECK(type IN (
-                   'download_video','download_audio','download_thumbnail',
-                   'crawl_channel'
-                 )),
-    payload    TEXT    NOT NULL DEFAULT '{}',
-    status     TEXT    NOT NULL DEFAULT 'pending'
-                 CHECK(status IN ('pending','processing','done','failed')),
-    attempts   INTEGER NOT NULL DEFAULT 0,
-    error      TEXT,
-    created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-  );
-
   CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     login         TEXT NOT NULL UNIQUE,
@@ -153,6 +139,8 @@ db.exec(`
   COMMIT;
 `);
 
+initializeJobs(db);
+
 // ── Indexes ───────────────────────────────────────────────────────────────────
 
 db.exec(`
@@ -162,7 +150,6 @@ db.exec(`
     WHERE source_type = 'channel' AND short_marked_at IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_uid ON videos(uid);
   CREATE INDEX IF NOT EXISTS idx_channel_tags_tag ON channel_tags(tag);
-  CREATE INDEX IF NOT EXISTS idx_jobs_status      ON jobs(status, created_at);
   CREATE INDEX IF NOT EXISTS idx_sessions_user    ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
   CREATE INDEX IF NOT EXISTS idx_video_play_events_video ON video_play_events(video_id, played_at DESC);

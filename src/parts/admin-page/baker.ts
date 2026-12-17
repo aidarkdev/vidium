@@ -1,4 +1,4 @@
-import { getRecentJobs } from '../../lib/queue.ts';
+import { getRecentJobs } from '../../queue/repository.ts';
 import { readDiskStatus } from '../../lib/disk-status.ts';
 import { readProxyStatus } from '../../lib/proxy-status.ts';
 import { listUsers } from '../../lib/auth/auth.ts';

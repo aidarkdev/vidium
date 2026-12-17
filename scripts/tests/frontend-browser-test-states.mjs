@@ -78,6 +78,8 @@ export function feedPagerState(overrides = {}) {
       downloadVideo: 'Download video',
       downloadAudio: 'Download audio',
       queued: 'Queued',
+      promoteVideo: 'Raise video download priority',
+      promoteAudio: 'Raise audio download priority',
       downloading: 'Downloading',
       previous: 'Previous',
       next: 'Next',

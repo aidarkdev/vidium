@@ -1,0 +1,206 @@
+import { db } from '../lib/db.ts';
+import { setAudioStatus, setVideoStatus } from '../lib/video-mutations.ts';
+import { active, groups, jobYoutubeId } from './schema.ts';
+import type { Job, JobAdminRow, JobType, RunnableType } from './types.ts';
+
+const MAX_ATTEMPTS = 3;
+const HIGH_START_LIMIT = 5;
+
+// ── Statements ────────────────────────────────────────────────────────────────
+
+const stmtEnqueue = db.prepare(`
+  INSERT INTO jobs (type, payload, priority) VALUES (?, ?, ?)
+`);
+const stmtMedia = db.prepare(`SELECT video_status, audio_status FROM videos
+  WHERE youtube_id = ? AND short_marked_at IS NULL`);
+export const activeJobSql = `SELECT id, status FROM jobs
+  WHERE ${active} AND type = ? AND ${jobYoutubeId} = ? LIMIT 1`;
+const stmtActive = db.prepare(activeJobSql);
+const stmtPromote = db.prepare(`UPDATE jobs SET priority = 10 WHERE id = ? AND status = 'pending'`);
+
+const markedDownload = `type IN ('download_video', 'download_audio', 'download_thumbnail')
+  AND EXISTS (
+    SELECT 1 FROM videos
+    WHERE youtube_id = ${jobYoutubeId}
+      AND short_marked_at IS NOT NULL
+  )`;
+const stmtCancelPendingShorts = db.prepare(`
+  DELETE FROM jobs WHERE status = 'pending' AND ${markedDownload}
+`);
+
+type Group = keyof typeof groups;
+
+export function claimSql(group: Group, normalOnly: boolean): string {
+  return `UPDATE jobs SET status = 'processing', attempts = attempts + 1 WHERE id = (
+    SELECT id FROM jobs WHERE status = 'pending' AND ${groups[group]}
+      ${normalOnly ? 'AND priority = 0' : ''}
+      ORDER BY priority DESC, created_at, id LIMIT 1
+  ) RETURNING id, type, payload, priority, (${markedDownload}) AS marked`;
+}
+
+const stmtComplete = db.prepare(`
+  UPDATE jobs
+  SET status = 'done'  WHERE id = ?
+`);
+
+const stmtFail = db.prepare(`
+  UPDATE jobs
+  SET status = CASE WHEN attempts >= ${MAX_ATTEMPTS} OR (${markedDownload})
+    THEN 'failed' ELSE 'pending' END, error = ?
+  WHERE id = ?
+`);
+
+const stmtResetStale = db.prepare(`
+  UPDATE jobs
+  SET status = 'pending', attempts = MAX(0, attempts - 1)
+  WHERE status = 'processing'
+`);
+
+const stmtGetRecentJobs = db.prepare(`
+  SELECT id, type, status, attempts, payload, COALESCE(error, '') AS error, created_at
+  FROM jobs
+  ORDER BY id DESC
+  LIMIT ?
+`);
+const stmtGetJobById = db.prepare(`
+  SELECT id, type, status, attempts, payload, COALESCE(error, '') AS error, created_at
+  FROM jobs
+  WHERE id = ?
+`);
+const stmtDeleteJobById = db.prepare(`DELETE FROM jobs WHERE id = ?`);
+const stmtDeleteJobsByYoutubeId = db.prepare(`
+  DELETE FROM jobs
+  WHERE ${jobYoutubeId} = ?
+`);
+const stmtDeleteDownloadJobsByYoutubeId = db.prepare(`
+  DELETE FROM jobs
+  WHERE type IN ('download_video', 'download_audio')
+    AND ${jobYoutubeId} = ?
+`);
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+export function enqueue(type: RunnableType, payload: Record<string, unknown>): void {
+  stmtEnqueue.run(type, JSON.stringify(payload), 0);
+}
+
+export function requestMedia(youtubeId: string, kind: 'video' | 'audio'): string | undefined {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const video = stmtMedia.get(youtubeId);
+    let status = video?.[`${kind}_status`] as string | undefined;
+    if (status && status !== 'ready') {
+      const type = `download_${kind}`;
+      const job = stmtActive.get(type, youtubeId);
+      if (job?.status === 'pending') stmtPromote.run(job.id);
+      if (job?.status === 'processing') {
+        // Only the worker can change the stored status while it owns the job.
+        status = 'downloading';
+      } else if (status === 'none' || status === 'expired') {
+        // A retry can be pending after the downloader reset its status to none.
+        if (!job) stmtEnqueue.run(type, JSON.stringify({ youtubeId }), 10);
+        status = 'queued';
+        const setStatus = kind === 'video' ? setVideoStatus : setAudioStatus;
+        setStatus(youtubeId, status);
+      }
+    }
+    db.exec('COMMIT');
+    return status;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+// Each consumer owns its streak. Empty polls and cancelled Shorts do not count as starts.
+export function createTake(group: Group) {
+  const next = db.prepare(claimSql(group, false));
+  const normal = db.prepare(claimSql(group, true));
+  let highStarts = 0;
+  return (): Job | undefined => {
+    while (true) {
+      const preferred = highStarts >= HIGH_START_LIMIT ? normal.get() : undefined;
+      const row = (preferred ?? next.get()) as
+        | (Job & { marked: number; priority: number })
+        | undefined;
+      if (!row) return undefined;
+      if (row.marked) {
+        stmtDeleteJobById.run(row.id);
+        continue;
+      }
+      highStarts = row.priority === 0 ? 0 : Math.min(highStarts + 1, HIGH_START_LIMIT);
+      return { id: row.id, type: row.type, payload: row.payload };
+    }
+  };
+}
+
+export const take = createTake('sequential');
+
+export function cancelPendingShorts(): void {
+  stmtCancelPendingShorts.run();
+}
+
+export function complete(id: number): void {
+  stmtComplete.run(id);
+}
+
+export function fail(id: number, error: string): void {
+  stmtFail.run(error, id);
+}
+
+export function resetStale(): void {
+  stmtResetStale.run();
+}
+
+type RawJobAdminRow = {
+  id: number;
+  type: JobType;
+  status: 'pending' | 'processing' | 'done' | 'failed';
+  attempts: number;
+  payload: string;
+  error: string;
+  created_at: string;
+};
+
+function toJobAdminRow(r: RawJobAdminRow): JobAdminRow {
+  let youtubeId = '';
+  try {
+    const payload = JSON.parse(r.payload) as { youtubeId?: unknown };
+    if (typeof payload.youtubeId === 'string') youtubeId = payload.youtubeId;
+  } catch {
+    youtubeId = '';
+  }
+  return {
+    id: r.id,
+    type: r.type,
+    status: r.status,
+    attempts: r.attempts,
+    youtubeId,
+    error: r.error,
+    createdAt: r.created_at,
+  };
+}
+
+export function getRecentJobs(limit = 200): JobAdminRow[] {
+  return (stmtGetRecentJobs.all(limit) as RawJobAdminRow[]).map(toJobAdminRow);
+}
+
+export function getJobAdminById(jobId: number): JobAdminRow | undefined {
+  const row = stmtGetJobById.get(jobId) as RawJobAdminRow | undefined;
+  return row ? toJobAdminRow(row) : undefined;
+}
+
+export function deleteJobById(jobId: number): boolean {
+  const r = stmtDeleteJobById.run(jobId);
+  return r.changes > 0;
+}
+
+export function deleteJobsByYoutubeId(youtubeId: string): number {
+  const r = stmtDeleteJobsByYoutubeId.run(youtubeId);
+  return r.changes;
+}
+
+export function deleteDownloadJobsByYoutubeId(youtubeId: string): number {
+  const r = stmtDeleteDownloadJobsByYoutubeId.run(youtubeId);
+  return r.changes;
+}

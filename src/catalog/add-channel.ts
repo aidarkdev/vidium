@@ -1,5 +1,5 @@
 import { addChannel as insertChannel, normalizeChannelTags } from '../lib/channel.ts';
-import { enqueue } from '../lib/queue.ts';
+import { enqueue } from '../queue/repository.ts';
 
 export function addChannel(
   { name, tab }: { name: string; tab?: string },
