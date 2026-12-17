@@ -1,9 +1,23 @@
 import type { WorkerRuntimeDependencies } from '../worker-types.ts';
 
+type ShortsCleanerDependencies = Pick<
+  WorkerRuntimeDependencies,
+  | 'shortsCleanerEnabled'
+  | 'getRssChannels'
+  | 'fetchShortsFeed'
+  | 'markShorts'
+  | 'prepareShortCleanup'
+  | 'removeShortFiles'
+  | 'finishShortCleanup'
+  | 'mediaDir'
+  | 'error'
+  | 'sleep'
+>;
+
 const CHANNEL_DELAY_MS = 1500;
 
 export async function pollShorts(
-  dependencies: WorkerRuntimeDependencies,
+  dependencies: ShortsCleanerDependencies,
   shouldStop: () => boolean,
 ): Promise<void> {
   if (shouldStop() || !dependencies.shortsCleanerEnabled()) return;

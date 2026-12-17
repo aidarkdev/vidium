@@ -1,8 +1,14 @@
 import type { WorkerRuntimeDependencies } from '../worker-types.ts';
-import { ingestVideos } from './ingestion.ts';
+import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
+
+type CrawlerDependencies = IngestionDependencies &
+  Pick<
+    WorkerRuntimeDependencies,
+    'crawlChannel' | 'crawlInitial' | 'getChannelById' | 'updateChannelYoutubeId'
+  >;
 
 export async function runChannelCrawl(
-  dependencies: WorkerRuntimeDependencies,
+  dependencies: CrawlerDependencies,
   { channelId, url }: { channelId: number; url: string },
 ): Promise<void> {
   const result = await dependencies.crawlChannel(url, 1, dependencies.crawlInitial);

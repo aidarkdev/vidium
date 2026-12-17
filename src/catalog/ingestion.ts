@@ -1,7 +1,7 @@
 import type { VideoEntry } from '../lib/video-queries.ts';
 import type { ChannelDownloadSettings, WorkerRuntimeDependencies } from '../worker-types.ts';
 
-type IngestionDependencies = Pick<
+export type IngestionDependencies = Pick<
   WorkerRuntimeDependencies,
   'insertVideos' | 'enqueue' | 'setVideoStatus' | 'setAudioStatus'
 >;
@@ -15,21 +15,21 @@ export function ingestVideos(
   entries: VideoEntry[],
   source: Source,
 ): string[] {
-  const inserted = dependencies.insertVideos(entries, source.channelId, source.type);
-  for (const youtubeId of inserted) {
-    dependencies.enqueue('download_thumbnail', { youtubeId });
-  }
+  return dependencies.insertVideos(entries, source.channelId, source.type, (inserted) => {
+    for (const youtubeId of inserted) {
+      dependencies.enqueue('download_thumbnail', { youtubeId });
+    }
 
-  if (source.type === 'manual' || !source.settings) return inserted;
-  for (const youtubeId of inserted) {
-    if (source.settings.autoDownloadVideo) {
-      dependencies.setVideoStatus(youtubeId, 'queued');
-      dependencies.enqueue('download_video', { youtubeId });
+    if (source.type === 'manual' || !source.settings) return;
+    for (const youtubeId of inserted) {
+      if (source.settings.autoDownloadVideo) {
+        dependencies.setVideoStatus(youtubeId, 'queued');
+        dependencies.enqueue('download_video', { youtubeId });
+      }
+      if (source.settings.autoDownloadAudio) {
+        dependencies.setAudioStatus(youtubeId, 'queued');
+        dependencies.enqueue('download_audio', { youtubeId });
+      }
     }
-    if (source.settings.autoDownloadAudio) {
-      dependencies.setAudioStatus(youtubeId, 'queued');
-      dependencies.enqueue('download_audio', { youtubeId });
-    }
-  }
-  return inserted;
+  });
 }

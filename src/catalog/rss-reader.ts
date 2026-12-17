@@ -1,10 +1,16 @@
 import type { WorkerRuntimeDependencies } from '../worker-types.ts';
-import { ingestVideos } from './ingestion.ts';
+import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
+
+type RssReaderDependencies = IngestionDependencies &
+  Pick<
+    WorkerRuntimeDependencies,
+    'getRssChannels' | 'fetchFeed' | 'updateLastCrawled' | 'error' | 'sleep'
+  >;
 
 const RSS_CHANNEL_DELAY_MS = 1500;
 
 export async function pollRss(
-  dependencies: WorkerRuntimeDependencies,
+  dependencies: RssReaderDependencies,
   shouldStop: () => boolean,
 ): Promise<void> {
   const channels = dependencies.getRssChannels();

@@ -4,6 +4,7 @@ import { createHttpHarness } from './http-test-helpers.mjs';
 
 const h = await createHttpHarness('catalog');
 const { addVideo } = await import('../../src/catalog/add-video.ts');
+const { ingestVideos } = await import('../../src/catalog/ingestion.ts');
 const { runChannelCrawl } = await import('../../src/catalog/crawler.ts');
 const { pollRss } = await import('../../src/catalog/rss-reader.ts');
 const channels = await import('../../src/lib/channel.ts');
@@ -85,6 +86,43 @@ test('manual, crawler and RSS share registration and only queue newly inserted I
       [rss.youtubeId, 'channel', 'none', 'queued'],
     ],
   );
+});
+
+test('a failed download job rolls back the entire batch and allows a clean retry', () => {
+  const { id } = h.seedChannel();
+  const ids = ['batch000001', 'batch000002'];
+  const entries = ids.map((youtubeId) => ({ youtubeId, title: youtubeId, date: '2026-01-01' }));
+  const register = () =>
+    ingestVideos(dependencies, entries, {
+      type: 'channel',
+      channelId: id,
+      settings: { autoDownloadVideo: true, autoDownloadAudio: true },
+    });
+
+  h.db.exec(`
+    CREATE TEMP TRIGGER reject_last_job BEFORE INSERT ON jobs
+    WHEN NEW.type = 'download_audio' AND json_extract(NEW.payload, '$.youtubeId') = 'batch000002'
+    BEGIN SELECT RAISE(ABORT, 'job insert failed'); END;
+  `);
+  try {
+    assert.throws(register, /job insert failed/);
+    assert.equal(h.db.isTransaction, false);
+    assert.equal(h.db.prepare('SELECT count(*) AS count FROM videos').get().count, 0);
+    assert.deepEqual(jobs(), []);
+  } finally {
+    h.db.exec('DROP TRIGGER reject_last_job');
+  }
+
+  assert.deepEqual(register(), ids);
+  assert.deepEqual(register(), []);
+  assert.deepEqual(jobs(), [
+    ['download_thumbnail', ids[0]],
+    ['download_thumbnail', ids[1]],
+    ['download_video', ids[0]],
+    ['download_audio', ids[0]],
+    ['download_video', ids[1]],
+    ['download_audio', ids[1]],
+  ]);
 });
 
 test('manual addition reports exists if RSS inserts the video during metadata lookup', async () => {
