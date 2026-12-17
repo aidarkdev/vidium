@@ -195,6 +195,25 @@ scripts/deploy.sh root@<VPS_IP>
 
 The script builds static assets before changing the VPS, rsyncs server code and the prepared assets, restarts `vidium-server` and `vidium-worker`, verifies both units and the local HTTP endpoint, then writes the deployed commit to `/opt/vidium/.deployed-revision`. The source rsync deletes stale files only inside the allowlisted deploy set; excluded persistent files and directories such as `.env`, `data/`, and `media/` are not deleted.
 
+## One-time Shorts timestamp upgrade
+
+Existing installations need the schema change **before** the first deploy of the
+timestamp-based cleaner. Fresh databases already have the new schema.
+From the verified release, copy `scripts/migrate-shorts.mjs` separately to
+`/opt/vidium/scripts/` with read access for `vidium`. Stop `vidium-server` and
+`vidium-worker` and wait for both to exit. From `/opt/vidium` run:
+
+```bash
+sudo -u vidium ./runtime/node/bin/node --env-file=.env scripts/migrate-shorts.mjs
+```
+
+The script writes a SQLite backup beside the DB, marks existing Shorts at migration
+time and checks counts, integrity and foreign keys before commit. On failure keep
+the old release and check the database before restarting. On success run the full
+deploy above. Verify service health, counts and hidden Shorts, then remove the
+one-time script from the host and repository. Keep the backup: rolling back to
+the previous release also requires restoring the old DB with both services stopped.
+
 ## Cinema Storage And Manual Transfer
 
 Fresh setup creates `media/cinema/`. For an existing VPS, after backing up SQLite

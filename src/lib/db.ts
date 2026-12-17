@@ -71,7 +71,7 @@ db.exec(`
                    CHECK(audio_status IN ('none','queued','downloading','ready','expired')),
     source_type  TEXT    NOT NULL DEFAULT 'channel'
                     CHECK(source_type IN ('channel','manual')),
-    is_short     INTEGER NOT NULL DEFAULT 0 CHECK(is_short IN (0, 1)),
+    short_marked_at TEXT DEFAULT NULL,
     created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     ready_at     TEXT,
     chapters_json TEXT   NOT NULL DEFAULT '[]'
@@ -158,6 +158,8 @@ db.exec(`
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_videos_channel   ON videos(channel_id);
   CREATE INDEX IF NOT EXISTS idx_videos_date      ON videos(date DESC);
+  CREATE INDEX IF NOT EXISTS idx_videos_short_cleanup ON videos(short_marked_at, youtube_id)
+    WHERE source_type = 'channel' AND short_marked_at IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_uid ON videos(uid);
   CREATE INDEX IF NOT EXISTS idx_channel_tags_tag ON channel_tags(tag);
   CREATE INDEX IF NOT EXISTS idx_jobs_status      ON jobs(status, created_at);
@@ -194,12 +196,6 @@ if (!hasColumn('channels', 'rss_enabled')) {
 
 if (!hasColumn('videos', 'chapters_json')) {
   db.exec(`ALTER TABLE videos ADD COLUMN chapters_json TEXT NOT NULL DEFAULT '[]'`);
-}
-
-if (!hasColumn('videos', 'is_short')) {
-  db.exec(
-    'ALTER TABLE videos ADD COLUMN is_short INTEGER NOT NULL DEFAULT 0 CHECK(is_short IN (0, 1))',
-  );
 }
 
 if (!hasColumn('videos', 'uid')) {

@@ -29,25 +29,25 @@ export async function pollShorts(
       } catch (error) {
         dependencies.error(`Shorts poll failed for channel ${channel.id}:`, error);
       }
+    } else {
+      dependencies.error(
+        `Skipping Shorts poll for channel ${channel.id}: invalid YouTube channel ID`,
+      );
     }
     if (index < channels.length - 1 && !shouldStop() && dependencies.shortsCleanerEnabled()) {
       await dependencies.sleep(CHANNEL_DELAY_MS);
     }
   }
   // Durable markers are processed even when an individual feed failed.
-  for (const id of dependencies.markedShorts()) {
-    if (shouldStop() || !dependencies.shortsCleanerEnabled()) return;
-    try {
-      if (!dependencies.prepareShortCleanup(id)) continue;
-      if (!dependencies.shortsCleanerEnabled()) return;
-      await dependencies.removeShortFiles(
-        dependencies.mediaDir,
-        id,
-        dependencies.shortsCleanerEnabled,
-      );
-      dependencies.finishShortCleanup(id);
-    } catch (error) {
-      dependencies.error(`Shorts cleanup failed for ${id}:`, error);
-    }
-  }
+  const running = () => !shouldStop() && dependencies.shortsCleanerEnabled();
+  if (!running()) return;
+  const ids = dependencies.prepareShortCleanup();
+  if (!ids.size) return;
+  const cleaned = await dependencies.removeShortFiles(
+    dependencies.mediaDir,
+    ids,
+    running,
+    dependencies.error,
+  );
+  if (cleaned.size && running()) dependencies.finishShortCleanup(cleaned);
 }

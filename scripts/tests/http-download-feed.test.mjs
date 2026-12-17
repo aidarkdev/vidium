@@ -12,7 +12,9 @@ test('marked Shorts are absent from feeds and direct access for guests and users
   const hidden = h.seedVideo({ channelId: channel.id, videoStatus: 'ready', audioStatus: 'ready' });
   const visible = h.seedVideo({ channelId: channel.id });
   h.seedTag(channel.id, 'topic');
-  h.db.prepare('UPDATE videos SET is_short = 1 WHERE uid = ?').run(hidden.uid);
+  h.db
+    .prepare("UPDATE videos SET short_marked_at = '2000-01-01T00:00:00Z' WHERE uid = ?")
+    .run(hidden.uid);
   const session = h.sessionCookie(h.seedUser({ login: 'shorts-viewer' }));
   for (const cookie of [undefined, session.header]) {
     const opts = cookie ? { cookie } : {};

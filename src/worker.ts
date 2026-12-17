@@ -7,7 +7,7 @@
 
 import { existsSync } from 'node:fs';
 import { config } from './config.ts';
-import { enqueue, take, complete, fail, resetStale } from './lib/queue.ts';
+import { enqueue, take, complete, fail, resetStale, cancelPendingShorts } from './lib/queue.ts';
 import {
   downloadVideo,
   downloadAudio,
@@ -19,7 +19,6 @@ import { fetchFeed, fetchShortsFeed } from './lib/rss.ts';
 import {
   shortsCleanerEnabled,
   markShorts,
-  markedShorts,
   prepareShortCleanup,
   removeShortFiles,
   finishShortCleanup,
@@ -68,7 +67,7 @@ const productionDependencies: WorkerRuntimeDependencies = {
   fetchShortsFeed,
   shortsCleanerEnabled,
   markShorts,
-  markedShorts,
+  cancelPendingShorts,
   prepareShortCleanup,
   removeShortFiles,
   finishShortCleanup,
@@ -166,6 +165,7 @@ export function createWorkerRuntime(
     if (started || stopping) return;
     started = true;
     dependencies.resetStale();
+    dependencies.cancelPendingShorts();
 
     intervalIds.push(dependencies.setInterval(startJobDrain, POLL_INTERVAL_MS));
     intervalIds.push(dependencies.setInterval(() => void startRssPoll(), RSS_INTERVAL_MS));

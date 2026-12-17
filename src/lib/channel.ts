@@ -107,7 +107,7 @@ const stmtGetTags = db.prepare(`
   WHERE EXISTS (
     SELECT 1 FROM channel_tags ct
     JOIN videos v ON v.channel_id = ct.channel_id
-    WHERE ct.tag = tl.tag AND v.is_short = 0
+    WHERE ct.tag = tl.tag AND v.short_marked_at IS NULL
   )
   ORDER BY CASE WHEN tl.sort_order = 0 THEN 1 ELSE 0 END,
            tl.sort_order ASC,
@@ -123,7 +123,7 @@ const stmtGetGuestVisibleTags = db.prepare(`
     JOIN channels c ON c.id = ct.channel_id
     JOIN videos v ON v.channel_id = c.id
      WHERE ct.tag = tl.tag
-       AND v.is_short = 0
+       AND v.short_marked_at IS NULL
       AND c.guest_visible = 1
       AND c.id != ?
   )
