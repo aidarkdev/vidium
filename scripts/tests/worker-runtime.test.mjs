@@ -127,11 +127,9 @@ function createFakeDependencies(overrides = {}) {
       return [];
     },
     markShorts() {},
-    markedShorts() {
-      return [];
-    },
+    cancelPendingShorts() {},
     prepareShortCleanup() {
-      return false;
+      return new Set();
     },
     async removeShortFiles() {},
     finishShortCleanup() {},
@@ -273,10 +271,10 @@ test('Shorts pass is independent, non-overlapping, pauses in-flight marks and re
     markShorts: () => {
       calls.mark++;
     },
-    markedShorts: () => ['short000001'],
-    prepareShortCleanup: () => true,
-    removeShortFiles: async () => {
+    prepareShortCleanup: () => new Set(['short000001']),
+    removeShortFiles: async (_, ids) => {
       calls.cleanup++;
+      return ids;
     },
     finishShortCleanup: () => {
       calls.finish++;
@@ -308,10 +306,10 @@ test('a failed Shorts feed does not prevent cleanup of previously marked IDs', a
     fetchShortsFeed: async () => {
       throw new Error('503');
     },
-    markedShorts: () => ['short000001'],
-    prepareShortCleanup: () => true,
-    removeShortFiles: async () => {
+    prepareShortCleanup: () => new Set(['short000001']),
+    removeShortFiles: async (_, ids) => {
       cleaned++;
+      return ids;
     },
   });
   await createWorkerRuntime(fake.dependencies).startShortsPoll();

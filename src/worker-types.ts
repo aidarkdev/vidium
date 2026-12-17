@@ -39,10 +39,15 @@ export interface WorkerRuntimeDependencies {
   fetchShortsFeed(youtubeChannelId: string): Promise<string[]>;
   shortsCleanerEnabled(): boolean;
   markShorts(channelId: number, ids: string[]): void;
-  markedShorts(): string[];
-  prepareShortCleanup(id: string): boolean;
-  removeShortFiles(mediaDir: string, id: string, stillEnabled: () => boolean): Promise<void>;
-  finishShortCleanup(id: string): void;
+  cancelPendingShorts(): void;
+  prepareShortCleanup(): Set<string>;
+  removeShortFiles(
+    mediaDir: string,
+    ids: Set<string>,
+    stillEnabled: () => boolean,
+    onError: (...args: unknown[]) => void,
+  ): Promise<Set<string>>;
+  finishShortCleanup(ids: Set<string>): void;
   existsSync(path: string): boolean;
   checkDisk(onDeleted: (file: DeletedFile) => void): Promise<void>;
   purgeExpired(): void;

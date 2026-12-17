@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -33,7 +33,7 @@ const {
   shortsCleanerEnabled,
   setShortsCleanerEnabled,
   markShorts,
-  markedShorts,
+  cancelPendingShorts,
   prepareShortCleanup,
   removeShortFiles,
   finishShortCleanup,
@@ -56,7 +56,7 @@ const xml = (entries) => `<?xml version="1.0"?>
 const entry = (id) => `<entry><id>yt:video:${id}</id><yt:videoId>${id}</yt:videoId>
 <yt:channelId>${channelId}</yt:channelId></entry>`;
 
-test('old videos migrate once and the setting and marker survive bootstrap restart', () => {
+test('the setting and first marker survive bootstrap restart', () => {
   const path = join(dir, 'upgraded.sqlite');
   const old = new DatabaseSync(path);
   old.exec(
@@ -66,9 +66,7 @@ test('old videos migrate once and the setting and marker survive bootstrap resta
   const schema = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'videos'")
     .get().sql;
-  old.exec(
-    schema.replace(/,\s*is_short\s+INTEGER NOT NULL DEFAULT 0 CHECK\(is_short IN \(0, 1\)\)/, ''),
-  );
+  old.exec(schema);
   old.exec("INSERT INTO videos (youtube_id, uid) VALUES ('legacy00001', 'legacyuid00000001')");
   old.close();
   const env = { ...process.env, DB_PATH: path };
@@ -84,13 +82,18 @@ test('old videos migrate once and the setting and marker survive bootstrap resta
     );
   assert.equal(bootstrap().status, 0);
   const migrated = new DatabaseSync(path);
-  assert.equal(migrated.prepare('SELECT is_short FROM videos').get().is_short, 0);
+  assert.equal(migrated.prepare('SELECT short_marked_at FROM videos').get().short_marked_at, null);
   assert.equal(migrated.prepare('SELECT enabled FROM shorts_cleaner').get().enabled, 0);
-  migrated.exec('UPDATE videos SET is_short = 1; UPDATE shorts_cleaner SET enabled = 1');
+  migrated.exec(
+    "UPDATE videos SET short_marked_at = '2000-01-01T00:00:00Z'; UPDATE shorts_cleaner SET enabled = 1",
+  );
   migrated.close();
   assert.equal(bootstrap().status, 0);
   const reopened = new DatabaseSync(path);
-  assert.equal(reopened.prepare('SELECT is_short FROM videos').get().is_short, 1);
+  assert.equal(
+    reopened.prepare('SELECT short_marked_at FROM videos').get().short_marked_at,
+    '2000-01-01T00:00:00Z',
+  );
   assert.equal(reopened.prepare('SELECT enabled FROM shorts_cleaner').get().enabled, 1);
   reopened.close();
 });
@@ -149,14 +152,13 @@ test('default off, durable marks, pending-only cancellation and exact file clean
   enqueue('download_thumbnail', { youtubeId: shortId });
   enqueue('download_video', { youtubeId: regularId });
   markShorts(2, [shortId]);
-  assert.equal(db.prepare('SELECT is_short FROM videos WHERE uid = ?').get(uid).is_short, 0);
+  const marker = db.prepare('SELECT short_marked_at FROM videos WHERE youtube_id = ?');
+  assert.equal(marker.get(shortId).short_marked_at, null);
   setShortsCleanerEnabled(true);
   markShorts(2, [shortId, 'manual00001']);
-  assert.deepEqual(markedShorts(), [shortId]);
-  assert.equal(
-    db.prepare("SELECT is_short FROM videos WHERE youtube_id = 'manual00001'").get().is_short,
-    0,
-  );
+  assert.deepEqual(prepareShortCleanup(), new Set([shortId]));
+  assert.match(marker.get(shortId).short_marked_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.equal(marker.get('manual00001').short_marked_at, null);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'").get().n, 1);
   assert.equal(getVideoByUid(uid), undefined);
   assert.equal(getVideoPage({ page: 1, pageSize: 20 }).total, 2);
@@ -182,32 +184,132 @@ test('default off, durable marks, pending-only cancellation and exact file clean
       status,
     );
   }
-  assert.equal(prepareShortCleanup(shortId), false);
+  assert.equal(prepareShortCleanup().size, 0);
   assert.equal(await readFile(join(videoDir, `${shortId}.mp4`), 'utf8'), 'short');
   resetStale();
-  assert.equal(prepareShortCleanup(shortId), true);
+  cancelPendingShorts();
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'").get().n, 1);
+  assert.deepEqual(prepareShortCleanup(), new Set([shortId]));
   await mkdir(join(videoDir, `${shortId}.blocked`));
-  await assert.rejects(removeShortFiles(join(dir, 'media'), shortId));
+  const errors = [];
+  finishShortCleanup(
+    await removeShortFiles(
+      join(dir, 'media'),
+      prepareShortCleanup(),
+      shortsCleanerEnabled,
+      (...args) => errors.push(args),
+    ),
+  );
+  assert.equal(errors.length, 1);
   assert.equal(
     db.prepare('SELECT video_status FROM videos WHERE uid = ?').get(uid).video_status,
     'ready',
   );
   await rm(join(videoDir, `${shortId}.blocked`), { recursive: true });
-  await removeShortFiles(join(dir, 'media'), shortId);
-  finishShortCleanup(shortId);
+  finishShortCleanup(await removeShortFiles(join(dir, 'media'), prepareShortCleanup()));
+  for (const folder of [videoDir, audioDir, thumbDir]) {
+    assert.equal(
+      (await readdir(folder)).some((file) => file.startsWith(`${shortId}.`)),
+      false,
+    );
+  }
   assert.equal(await readFile(join(videoDir, `${regularId}.mp4`), 'utf8'), 'regular');
   assert.equal(
-    db.prepare('SELECT video_status, audio_status, is_short FROM videos WHERE uid = ?').get(uid)
-      .video_status,
+    db.prepare('SELECT video_status FROM videos WHERE uid = ?').get(uid).video_status,
     'none',
   );
-  assert.equal(db.prepare('SELECT is_short FROM videos WHERE uid = ?').get(uid).is_short, 1);
+  assert.ok(marker.get(shortId).short_marked_at);
   insertVideos([{ youtubeId: shortId, title: 'rediscovered', date: '2026-02-01' }], 2, 'channel');
   assert.equal(getVideoByUid(uid), undefined);
   setShortsCleanerEnabled(false);
   markShorts(2, [regularId]);
-  assert.equal(
-    db.prepare('SELECT is_short FROM videos WHERE youtube_id = ?').get(regularId).is_short,
-    0,
+  assert.equal(marker.get(regularId).short_marked_at, null);
+});
+
+test('cleanup age starts at first classification, independent of publication and later RSS hits', async () => {
+  const id = 'old00000001';
+  insertVideos([{ youtubeId: id, title: 'old', date: '2001-01-01' }], 1, 'channel');
+  setShortsCleanerEnabled(true);
+  markShorts(1, [id]);
+  assert.ok(prepareShortCleanup().has(id));
+  const age = db.prepare(
+    `UPDATE videos SET short_marked_at = strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) WHERE youtube_id = ? RETURNING uid, short_marked_at`,
   );
+  age.get('-335 hours', id);
+  assert.ok(prepareShortCleanup().has(id));
+  const expired = age.get('-337 hours', id);
+  markShorts(1, [id]);
+  assert.equal(
+    db.prepare('SELECT short_marked_at FROM videos WHERE uid = ?').get(expired.uid).short_marked_at,
+    expired.short_marked_at,
+  );
+  assert.equal(getVideoByUid(expired.uid), undefined);
+  assert.equal(prepareShortCleanup().has(id), false);
+  enqueue('download_thumbnail', { youtubeId: id });
+  cancelPendingShorts();
+  assert.equal(
+    db.prepare("SELECT 1 FROM jobs WHERE json_extract(payload, '$.youtubeId') = ?").get(id),
+    undefined,
+  );
+  setShortsCleanerEnabled(false);
+});
+
+test('one scan per directory for 1000 IDs, exact matches and isolated deletion failures', async () => {
+  const media = join(dir, 'batch');
+  const ids = new Set(Array.from({ length: 1000 }, (_, n) => `batch${String(n).padStart(6, '0')}`));
+  const [first, blocked, active] = ids;
+  const folders = ['videos', 'audio', 'thumbs'].map((name) => join(media, name));
+  for (const folder of folders) await mkdir(folder, { recursive: true });
+  const reads = [];
+  const scan = (path) => {
+    reads.push(path);
+    return readdir(path);
+  };
+  const errors = [];
+  const clean = (candidates) =>
+    removeShortFiles(
+      media,
+      candidates,
+      () => true,
+      (...args) => errors.push(args),
+      scan,
+    );
+  await clean(new Set());
+  assert.equal(reads.length, 0);
+  await mkdir(join(folders[0], `${blocked}.mp4`));
+  await writeFile(join(folders[0], `${first}x.mp4`), 'keep');
+  await writeFile(join(folders[1], `${first}.f140.m4a.part`), 'remove');
+  await writeFile(join(folders[2], `${active}.jpg.part`), 'keep');
+  db.prepare(
+    "INSERT INTO jobs (type,payload,status) VALUES ('download_thumbnail',?,'processing')",
+  ).run(JSON.stringify({ youtubeId: active }));
+  const cleaned = await clean(ids);
+  assert.deepEqual(reads, folders);
+  assert.equal(errors.length, 1);
+  assert.equal(cleaned.size, 998);
+  assert.ok(!cleaned.has(blocked) && !cleaned.has(active));
+  assert.equal(await readFile(join(folders[0], `${first}x.mp4`), 'utf8'), 'keep');
+  assert.deepEqual(await readdir(folders[1]), []);
+  assert.equal(await readFile(join(folders[2], `${active}.jpg.part`), 'utf8'), 'keep');
+});
+
+test('pausing during a scan prevents unlink and status completion', async () => {
+  const media = join(dir, 'pause');
+  const videos = join(media, 'videos');
+  await mkdir(videos, { recursive: true });
+  const file = join(videos, `${shortId}.mp4`);
+  await writeFile(file, 'keep');
+  let enabled = true;
+  const result = await removeShortFiles(
+    media,
+    new Set([shortId]),
+    () => enabled,
+    assert.fail,
+    async (path) => {
+      enabled = false;
+      return readdir(path);
+    },
+  );
+  assert.equal(result.size, 0);
+  assert.equal(await readFile(file, 'utf8'), 'keep');
 });

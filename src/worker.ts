@@ -19,7 +19,7 @@ import { fetchFeed, fetchShortsFeed } from './lib/rss.ts';
 import {
   shortsCleanerEnabled,
   markShorts,
-  markedShorts,
+  cancelPendingShorts,
   prepareShortCleanup,
   removeShortFiles,
   finishShortCleanup,
@@ -68,7 +68,7 @@ const productionDependencies: WorkerRuntimeDependencies = {
   fetchShortsFeed,
   shortsCleanerEnabled,
   markShorts,
-  markedShorts,
+  cancelPendingShorts,
   prepareShortCleanup,
   removeShortFiles,
   finishShortCleanup,
