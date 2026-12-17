@@ -1,4 +1,4 @@
-import type { WorkerRuntimeDependencies } from './worker-types.ts';
+import type { WorkerRuntimeDependencies } from '../worker-types.ts';
 
 const CHANNEL_DELAY_MS = 1500;
 

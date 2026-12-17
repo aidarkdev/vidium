@@ -1,30 +1,5 @@
+import { runChannelCrawl } from './catalog/crawler.ts';
 import type { WorkerRuntimeDependencies } from './worker-types.ts';
-
-export function enqueueThumbsFor(
-  dependencies: WorkerRuntimeDependencies,
-  youtubeIds: string[],
-): void {
-  for (const youtubeId of youtubeIds) {
-    dependencies.enqueue('download_thumbnail', { youtubeId });
-  }
-}
-
-export function enqueueAutoDownloadsFor(
-  dependencies: WorkerRuntimeDependencies,
-  youtubeIds: string[],
-  settings: { autoDownloadVideo: boolean; autoDownloadAudio: boolean },
-): void {
-  for (const youtubeId of youtubeIds) {
-    if (settings.autoDownloadVideo) {
-      dependencies.setVideoStatus(youtubeId, 'queued');
-      dependencies.enqueue('download_video', { youtubeId });
-    }
-    if (settings.autoDownloadAudio) {
-      dependencies.setAudioStatus(youtubeId, 'queued');
-      dependencies.enqueue('download_audio', { youtubeId });
-    }
-  }
-}
 
 async function refreshChaptersFor(
   dependencies: WorkerRuntimeDependencies,
@@ -81,18 +56,7 @@ export async function processWorkerJob(
     }
 
     case 'crawl_channel': {
-      const result = await dependencies.crawlChannel(data.url, 1, dependencies.crawlInitial);
-      const insertedYoutubeIds = dependencies.insertVideos(
-        result.entries,
-        data.channelId,
-        'channel',
-      );
-      enqueueThumbsFor(dependencies, insertedYoutubeIds);
-      const channel = dependencies.getChannelById(data.channelId);
-      if (channel) enqueueAutoDownloadsFor(dependencies, insertedYoutubeIds, channel);
-      if (result.channelYoutubeId) {
-        dependencies.updateChannelYoutubeId(data.channelId, result.channelYoutubeId);
-      }
+      await runChannelCrawl(dependencies, data);
       break;
     }
 
