@@ -37,20 +37,18 @@ The handler MUST NOT manually perform `bake + render` as two separate calls. Thi
 A baker is a server-side function colocated with a part. It may access DB/API/server modules. It returns enough information for the page renderer to mount the client part:
 
 ```ts
-export function bakeFeedPage(ctx) {
-  const page = getVideoPage({
+export function bakeFeedCardPager(ctx) {
+  const page = loadFeedPage(ctx.viewerMode, {
     page: ctx.page ?? 1,
-    pageSize: 21,
-    tag: ctx.tag ?? 'all',
+    channelId: ctx.activeChannelId ?? 0,
+    tag: ctx.activeTag ?? 'all',
+    showPolitics: ctx.showPolitics,
   });
 
   return {
-    ok: true,
-    id: 'feed-page',
+    id: ctx.id,
     state: {
-      cards: page.items,
-      page: page.page,
-      pageCount: page.pageCount,
+      ...page,
       // fields expected by template.js and handlers.js
     },
   };

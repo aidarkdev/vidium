@@ -1,4 +1,4 @@
-import { getVideoByUid } from '../../lib/video-queries.ts';
+import { getVideoByUid } from '../../catalog/video.ts';
 import { isGuestVisibleChannel } from '../../lib/guest-access.ts';
 import { t } from '../../pages/lang.ts';
 import { getCinemaVideo, cinemaFileReady } from '../../lib/cinema.ts';

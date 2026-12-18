@@ -5,7 +5,7 @@ import { checkCsrf, getOptionalSession, json, readJsonObject } from '../lib/http
 import { getTrustedClientIp } from '../lib/client-ip.ts';
 import { requestMedia } from '../queue/repository.ts';
 import { isValidUid } from '../lib/validation.ts';
-import { getVideoByUid } from '../lib/video-queries.ts';
+import { getVideoByUid } from '../catalog/video.ts';
 import { canGuestAccessVideo, getGuestVisibleVideo } from '../lib/guest-access.ts';
 import { recordPlayEvent } from '../lib/play-stats.ts';
 

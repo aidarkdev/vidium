@@ -3,9 +3,9 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { db } from './db.ts';
-import { normalizeChapters } from '../catalog/chapters.ts';
-import type { MediaStatus, VideoChapter, VideoEntry } from '../catalog/video-types.ts';
+import { db } from '../lib/db.ts';
+import { normalizeChapters } from './chapters.ts';
+import type { MediaStatus, VideoChapter, VideoEntry } from './video-types.ts';
 
 const stmtExists = db.prepare(`SELECT id FROM videos WHERE youtube_id = ?`);
 const stmtSetVideoStatus = db.prepare(

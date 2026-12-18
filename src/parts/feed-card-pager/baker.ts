@@ -1,9 +1,4 @@
-import {
-  DEFAULT_VIDEO_PAGE_SIZE,
-  getGuestVideoPage,
-  getVideoPage,
-  toPublicVideoRow,
-} from '../../lib/video-queries.ts';
+import { loadFeedPage } from '../../catalog/feed.ts';
 import type { ViewerMode } from '../../lib/guest-access.ts';
 import { t } from '../../pages/lang.ts';
 
@@ -43,23 +38,17 @@ export function bakeFeedCardPager(ctx: FeedCardPagerBakeContext): {
 } {
   const activeChannelId = ctx.activeChannelId ?? 0;
   const activeTag = ctx.activeTag ?? 'all';
-  const query = {
+  const page = loadFeedPage(ctx.viewerMode ?? 'user', {
     page: ctx.page ?? 1,
-    pageSize: DEFAULT_VIDEO_PAGE_SIZE,
     tag: activeTag,
     channelId: activeChannelId,
     showPolitics: ctx.showPolitics,
-  };
-  const page = ctx.viewerMode === 'guest' ? getGuestVideoPage(query) : getVideoPage(query);
+  });
 
   return {
     id: ctx.id,
     state: {
-      cards: page.items.map(toPublicVideoRow),
-      page: page.page,
-      pageSize: page.pageSize,
-      pageCount: page.pageCount,
-      total: page.total,
+      ...page,
       activeTag,
       activeChannelId,
       loading: false,
