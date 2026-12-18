@@ -256,6 +256,7 @@ declare module 'node:fs/promises' {
 
 declare module 'node:http' {
   interface IncomingMessage {
+    readonly destroyed: boolean;
     method?: string;
     url?: string;
     headers: Record<string, string | string[] | undefined>;
@@ -267,6 +268,7 @@ declare module 'node:http' {
   }
 
   interface ServerResponse {
+    readonly destroyed: boolean;
     headersSent: boolean;
     statusCode: number;
     setHeader(name: string, value: string | number): void;

@@ -15,7 +15,7 @@ import {
   json,
   NO_STORE,
   notFound,
-  readBody,
+  readJsonObject,
   requireAdminApi,
   requireSession,
 } from '../lib/http.ts';
@@ -78,27 +78,18 @@ async function mutation(
   deleting: boolean,
 ): Promise<void> {
   if (!requireAdminApi(req, res) || !checkCsrf(req, res)) return;
-  let body: Record<string, unknown>;
-  try {
-    body = JSON.parse(await readBody(req));
-    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('invalid body');
-    if (
-      deleting
-        ? !isValidUid(body.uid)
-        : typeof body.title !== 'string' || !body.title.trim() || body.title.trim().length > 300
-    )
-      throw new Error('invalid input');
-    if (Object.keys(body).some((key) => key !== (deleting ? 'uid' : 'title')))
-      throw new Error('unexpected field');
-  } catch {
-    return json(res, 400, { error: 'invalid_input' });
-  }
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  if (Object.keys(body).length !== 1) return json(res, 400, { error: 'invalid_input' });
   try {
     if (deleting) {
-      deleteCinemaVideo(body.uid as string);
+      if (!isValidUid(body.uid)) return json(res, 400, { error: 'invalid_input' });
+      deleteCinemaVideo(body.uid);
       json(res, 200, { ok: true });
     } else {
-      const video = createCinemaVideo((body.title as string).trim());
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      if (!title || title.length > 300) return json(res, 400, { error: 'invalid_input' });
+      const video = createCinemaVideo(title);
       json(res, 201, { ...video, expectedPath: cinemaPath(video.uid) });
     }
   } catch (error) {

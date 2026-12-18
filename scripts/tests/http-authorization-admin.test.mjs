@@ -10,6 +10,8 @@ test.beforeEach(() => h.cleanDatabase());
 test.after(async () => h.close());
 
 const ADMIN_APIS = [
+  '/api/admin/cinema/video',
+  '/api/admin/cinema/video/delete',
   '/api/channel',
   '/api/video',
   '/api/channel/display-name',
@@ -28,6 +30,60 @@ const ADMIN_APIS = [
   '/api/admin/video/status/reset',
   '/api/admin/user/role',
 ];
+
+test('JSON POST routes reject malformed and non-object bodies before writes', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const paths = [
+    '/api/download',
+    '/api/play',
+    '/api/sidebar/mode',
+    '/api/feed/politics',
+    ...ADMIN_APIS,
+  ];
+  const changes = h.db.prepare('SELECT total_changes() AS count');
+  const before = changes.get();
+  for (const path of paths) {
+    for (const body of ['', '{', 'null', '[]', '42', '"text"', 'false']) {
+      const response = await h.sameOrigin(path, { method: 'POST', cookie, body });
+      const error = body === '' || body === '{' ? 'invalid json' : 'invalid request';
+      assert.deepEqual(await h.readJson(response, 400), { error }, `${path}: ${body}`);
+    }
+    assert.deepEqual(changes.get(), before, `${path} wrote to SQLite`);
+  }
+});
+
+test('wrong field types cannot enqueue work, record plays or change preferences', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const { uid } = h.seedVideo({ channelId: h.seedChannel().id });
+  const url = 'https://www.youtube.com/@example';
+  const before = h.mutableDatabaseSnapshot();
+  for (const [path, json] of [
+    ['/api/channel', { url, tags: [] }],
+    ['/api/channel', { url, displayName: 1 }],
+    ['/api/channel', { url: [url] }],
+    ['/api/download', { uid, type: ['video'] }],
+    ['/api/play', { uid, kind: ['audio'] }],
+    ['/api/sidebar/mode', { mode: ['tags'] }],
+  ]) {
+    await h.readJson(await h.sameOrigin(path, { method: 'POST', cookie, json }), 400);
+    assert.deepEqual(h.mutableDatabaseSnapshot(), before, path);
+  }
+});
+
+test('sidebar authorization and Origin precede JSON parsing and the 8 KiB limit still applies', async () => {
+  const cookie = h.sessionCookie(h.seedUser()).header;
+  const path = '/api/sidebar/mode';
+  const method = 'POST';
+  await h.readJson(await h.sameOrigin(path, { method, body: '{' }), 401);
+  await h.readJson(await h.hostileOrigin(path, { method, cookie, body: '{' }), 403);
+  const body = '{"mode":"tags","extra":true}'.padEnd(8192);
+  await h.readJson(await h.sameOrigin(path, { method, cookie, body }), 200);
+  const before = h.mutableDatabaseSnapshot();
+  await assert.rejects(h.sameOrigin(path, { method, cookie, body: `${body} ` }), (error) =>
+    ['UND_ERR_SOCKET', 'ECONNRESET'].includes(error.cause?.code),
+  );
+  assert.deepEqual(h.mutableDatabaseSnapshot(), before);
+});
 
 test('every admin API enforces guest, user, Origin, and admin validation boundaries', async () => {
   const user = h.seedUser({ login: 'matrix-user' });

@@ -7,7 +7,7 @@ import {
   getOptionalSession,
   getQuery,
   json,
-  readBody,
+  readJsonObject,
   requireSessionApi,
 } from '../lib/http.ts';
 import { normalizeGuestFeedTag } from '../lib/feed-tags.ts';
@@ -30,20 +30,16 @@ export async function handleSidebarMode(req: IncomingMessage, res: ServerRespons
   if (!session) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { mode: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (!['channels', 'tags'].includes(data.mode)) {
+  if (data.mode !== 'channels' && data.mode !== 'tags') {
     return json(res, 400, { error: 'invalid request' });
   }
 
   updateSessionData(session.sid, {
     ...session.data,
-    sidebarMode: data.mode as 'channels' | 'tags',
+    sidebarMode: data.mode,
   });
   json(res, 200, { ok: true, mode: data.mode });
 }
@@ -55,22 +51,12 @@ export async function handlePoliticsPreference(
   const session = requireSessionApi(req, res);
   if (!session || !checkCsrf(req, res)) return;
 
-  let data: unknown;
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    Array.isArray(data) ||
-    Object.keys(data).length !== 1 ||
-    typeof (data as { showPolitics?: unknown }).showPolitics !== 'boolean'
-  ) {
+  const data = await readJsonObject(req, res);
+  if (!data) return;
+  if (Object.keys(data).length !== 1 || typeof data.showPolitics !== 'boolean') {
     return json(res, 400, { error: 'invalid request' });
   }
-  const showPolitics = (data as { showPolitics: boolean }).showPolitics;
+  const { showPolitics } = data;
   updateSessionData(session.sid, { ...session.data, showPolitics });
   json(res, 200, { ok: true, showPolitics });
 }
