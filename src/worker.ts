@@ -8,7 +8,8 @@
 import { config } from './config.ts';
 import {
   enqueue,
-  take,
+  createTake,
+  isMediaReady,
   complete,
   completeMetadata,
   fail,
@@ -47,9 +48,8 @@ import {
   updateLastCrawled,
 } from './lib/channel.ts';
 import { remuxAudio } from './infrastructure/ffmpeg.ts';
-import { processDownload } from './downloader/processor.ts';
-import { runChannelCrawl } from './catalog/crawler.ts';
-import { runMetadata } from './catalog/add-video.ts';
+import { createConsumers } from './queue/consumer.ts';
+import { acquireWorkerLock } from './queue/worker-lock.ts';
 import { pollRss } from './catalog/rss-reader.ts';
 import { pollShorts } from './catalog/shorts-cleaner.ts';
 import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
@@ -65,7 +65,8 @@ const productionDependencies: WorkerRuntimeDependencies = {
   mediaDir: config.MEDIA_DIR,
   crawlInitial: config.CRAWL_INITIAL,
   enqueue,
-  take,
+  createTake,
+  isMediaReady,
   complete,
   completeMetadata,
   videoExists,
@@ -108,84 +109,18 @@ const productionDependencies: WorkerRuntimeDependencies = {
   },
 };
 
-function parseJobPayload(payload: string) {
-  try {
-    return JSON.parse(payload);
-  } catch {
-    // JSON.parse errors can include fragments of the input.
-    throw new Error('invalid job JSON');
-  }
-}
-
 export function createWorkerRuntime(
   dependencies: WorkerRuntimeDependencies = productionDependencies,
 ): WorkerRuntime {
-  let started = false;
+  let lock: ReturnType<typeof acquireWorkerLock> | undefined;
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
-  let activeJobDrain: Promise<void> | undefined;
+  const consumers = createConsumers(dependencies, () => stopping);
+  const { startJobDrains, isDownloadActive } = consumers;
+  let activeDisk: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;
   let activeShortsPoll: Promise<void> | undefined;
-  // Track actual work independently of persisted jobs for both cleaners.
-  const activeDownloads = new Map<number, string>();
   const intervalIds: unknown[] = [];
-
-  function isDownloadActive(youtubeId: string): boolean {
-    for (const id of activeDownloads.values()) {
-      if (id === youtubeId) return true;
-    }
-    return false;
-  }
-
-  async function runNextJob(): Promise<boolean> {
-    if (stopping) return false;
-    const job = dependencies.take();
-    if (!job) return false;
-
-    try {
-      const data = parseJobPayload(job.payload);
-      if (job.type === 'fetch_metadata') {
-        await runMetadata(dependencies, job.id, data?.youtubeId);
-        return true;
-      }
-      if (job.type === 'crawl_channel') {
-        await runChannelCrawl(dependencies, data);
-      } else {
-        activeDownloads.set(job.id, data?.youtubeId);
-        await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
-      }
-      dependencies.complete(job.id);
-    } catch (err) {
-      const msg =
-        job.type === 'fetch_metadata'
-          ? 'metadata_failed'
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      dependencies.fail(job.id, msg);
-      dependencies.error(`job ${job.id} (${job.type}) failed:`, msg);
-    } finally {
-      activeDownloads.delete(job.id);
-    }
-    return true;
-  }
-
-  async function drainJobs(): Promise<void> {
-    while (!stopping && (await runNextJob())) {
-      // Drain pending jobs without waiting for the next idle poll interval.
-    }
-  }
-
-  function startJobDrain(): void {
-    if (stopping || activeJobDrain) return;
-    activeJobDrain = drainJobs()
-      .catch((err) => {
-        dependencies.fatal(err);
-      })
-      .finally(() => {
-        activeJobDrain = undefined;
-      });
-  }
 
   function startRssPoll(): Promise<void> | undefined {
     if (stopping) return undefined;
@@ -211,23 +146,32 @@ export function createWorkerRuntime(
   }
 
   function start(): void {
-    if (started || stopping) return;
-    started = true;
-    dependencies.resetStale();
-    dependencies.cancelPendingShorts();
+    if (lock || stopping) return;
+    lock = acquireWorkerLock(config.DB_PATH);
+    try {
+      dependencies.resetStale();
+      dependencies.cancelPendingShorts();
+    } catch (error) {
+      lock.close();
+      lock = undefined;
+      throw error;
+    }
 
-    intervalIds.push(dependencies.setInterval(startJobDrain, POLL_INTERVAL_MS));
+    intervalIds.push(dependencies.setInterval(startJobDrains, POLL_INTERVAL_MS));
     intervalIds.push(dependencies.setInterval(() => void startRssPoll(), RSS_INTERVAL_MS));
     intervalIds.push(dependencies.setInterval(() => void startShortsPoll(), SHORTS_INTERVAL_MS));
     intervalIds.push(
       dependencies.setInterval(() => {
-        if (stopping) return;
-        dependencies
+        if (stopping || activeDisk) return;
+        activeDisk = dependencies
           .checkDisk(({ youtubeId, type }: DeletedFile) => {
             if (type === 'video') dependencies.setVideoStatus(youtubeId, 'none');
             else dependencies.setAudioStatus(youtubeId, 'none');
           }, isDownloadActive)
-          .catch((err) => dependencies.error(err));
+          .catch((err) => dependencies.error(err))
+          .finally(() => {
+            activeDisk = undefined;
+          });
       }, DISK_CHECK_INTERVAL_MS),
     );
     intervalIds.push(
@@ -238,7 +182,7 @@ export function createWorkerRuntime(
 
     startRssPoll();
     if (dependencies.shortsCleanerEnabled()) startShortsPoll();
-    startJobDrain();
+    startJobDrains();
     dependencies.log('worker started');
   }
 
@@ -249,16 +193,29 @@ export function createWorkerRuntime(
     dependencies.log(`${signal} received; waiting for active work to finish`);
 
     stopPromise = Promise.allSettled([
-      ...(activeJobDrain ? [activeJobDrain] : []),
-      ...(activePoll ? [activePoll] : []),
-      ...(activeShortsPoll ? [activeShortsPoll] : []),
+      ...consumers.activeJobs(),
+      activePoll,
+      activeShortsPoll,
+      activeDisk,
     ]).then(() => {
+      lock?.close();
       dependencies.log('worker stopped cleanly');
     });
     return stopPromise;
   }
 
-  return { start, stop, runNextJob, startRssPoll, startShortsPoll };
+  return {
+    start,
+    stop,
+    runNextJob(group) {
+      if (lock || stopping) return consumers.runNextJob(group);
+      // A standalone single-job run must also exclude startup recovery elsewhere.
+      const single = acquireWorkerLock(config.DB_PATH);
+      return consumers.runNextJob(group).finally(() => single.close());
+    },
+    startRssPoll,
+    startShortsPoll,
+  };
 }
 
 if (import.meta.main) {

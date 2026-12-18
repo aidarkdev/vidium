@@ -107,6 +107,10 @@ export function completeMetadata(jobId: number, result: MetadataResult): void {
   if (!stmtCompleteMetadata.run(result, jobId).changes) throw new Error('metadata job not active');
 }
 
+export function isMediaReady(youtubeId: string, kind: 'video' | 'audio'): boolean {
+  return stmtMedia.get(youtubeId)?.[`${kind}_status`] === 'ready';
+}
+
 export function requestMedia(youtubeId: string, kind: 'video' | 'audio'): string | undefined {
   return immediate(() => {
     const video = stmtMedia.get(youtubeId);

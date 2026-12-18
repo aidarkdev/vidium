@@ -108,6 +108,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
       processDownload(
         {
           mediaDir: dir,
+          isMediaReady: () => false,
           downloadVideo,
           setVideoStatus: (_, status) => statuses.push(status),
         },

@@ -16,6 +16,7 @@ async function fixture(t) {
   const errors = [];
   const dependencies = {
     mediaDir,
+    isMediaReady: () => false,
     setVideoStatus: (_, status) => events.push(`video:${status}`),
     setAudioStatus: (_, status) => events.push(`audio:${status}`),
     setDurationIfZero: (_, duration) => events.push(duration),
@@ -52,6 +53,8 @@ for (const [kind, folder, ext] of [
       assert.deepEqual(await readdir(join(mediaDir, folder)), []);
     }
     await run(type, {
+      // A stale ready flag cannot substitute for a missing file during recovery.
+      isMediaReady: () => true,
       async [download](id, dir) {
         await writeFile(join(dir, `${id}.${ext}`), 'media');
         return 42;

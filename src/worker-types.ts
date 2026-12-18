@@ -4,6 +4,8 @@ import type { DownloadDependencies } from './downloader/processor.ts';
 import type { insertVideos } from './lib/video-mutations.ts';
 import type { VideoEntry } from './lib/video-queries.ts';
 
+export type JobGroup = 'catalog' | 'media' | 'thumbnail';
+
 export type ChannelDownloadSettings = {
   autoDownloadVideo: boolean;
   autoDownloadAudio: boolean;
@@ -20,7 +22,7 @@ export interface WorkerRuntimeDependencies extends DownloadDependencies {
   fetchMeta(youtubeId: string): Promise<VideoEntry>;
   videoExists(youtubeId: string): boolean;
   completeMetadata(id: number, result: MetadataResult): void;
-  take(): Job | undefined;
+  createTake(group: JobGroup): () => Job | undefined;
   complete(id: number): void;
   fail(id: number, error: string): void;
   resetStale(): void;
@@ -63,7 +65,7 @@ export interface WorkerRuntimeDependencies extends DownloadDependencies {
 export interface WorkerRuntime {
   start(): void;
   stop(signal: string): Promise<void>;
-  runNextJob(): Promise<boolean>;
+  runNextJob(group: JobGroup): Promise<boolean>;
   startRssPoll(): Promise<void> | undefined;
   startShortsPoll(): Promise<void> | undefined;
 }

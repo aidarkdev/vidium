@@ -225,16 +225,29 @@ Examples:
 
 ## Queue scheduling
 
-The worker still runs one job at a time. Manual video and audio downloads have priority
+One `vidium-worker` runs three independent consumers of the same SQLite queue:
+
+| Consumer | Job types | Limit |
+| --- | --- | --- |
+| Catalog | `crawl_channel`, `fetch_metadata` | One job, `catalog` executor |
+| Media | `download_video`, `download_audio` | One job including remux and chapters, `media-1` executor |
+| Thumbnail | `download_thumbnail` | One HTTP fetch, no yt-dlp |
+
+One two-second timer wakes idle consumers. Each claims one matching row atomically
+using `UPDATE ... RETURNING`, finishes it, then immediately checks its own queue
+again. A busy consumer skips timer ticks without delaying either of the others.
+No transaction on the application database spans network requests or subprocesses.
+`src/queue/consumer.ts` owns group scheduling, job dispatch and the shared
+registry of active media and thumbnail jobs used by both cleaners.
+
+Manual video and audio downloads and `fetch_metadata` have priority
 10. Existing jobs, crawls, thumbnails and automatic downloads start at 0. Within each
 priority, the oldest `created_at` then lowest `id` starts first. After five consecutive
-high-priority starts the worker prefers one ordinary job. If none is waiting it keeps
+high-priority starts each consumer prefers one ordinary job. If none is waiting it keeps
 serving high-priority jobs and checks again before each start. Retries count as starts;
-discarded Shorts do not. Restart clears the in-memory counter, preserving job priorities.
+discarded Shorts do not. Restart clears the independent counters, preserving job priorities.
 
-`src/queue/repository.ts` also supports separate catalog, media and thumbnail claims
-for future consumers. The sequential worker handles all five types, including
-`fetch_metadata` at priority 10. Only the worker invokes yt-dlp and reads its cookie
+Only the worker invokes yt-dlp and reads its cookie
 file setting. The HTTP process does not import the process or yt-dlp adapters.
 
 ### yt-dlp executors
@@ -242,8 +255,8 @@ file setting. The HTTP process does not import the process or yt-dlp adapters.
 The single worker owns two independent executors. `catalog` runs channel crawls
 and `fetchMeta`; `media-1` runs video, audio and chapter requests. Each serializes
 calls until subprocess cleanup completes, including timeout and error paths.
-This is an in-process guarantee: run only one worker. Queue consumption is still
-sequential. RSS, thumbnails and FFmpeg do not acquire an executor.
+This is an in-process guarantee: run only one worker. RSS, thumbnails and FFmpeg
+do not acquire an executor.
 
 yt-dlp runs with `--ignore-config` so local configuration cannot introduce a
 shared cookie jar. With empty `YTDLP_COOKIES` there is no cookie argument or
@@ -283,7 +296,21 @@ Registration, a thumbnail for a new video only, and completion with the actual
 result share the ingestion transaction. If RSS wins, its channel remains the source.
 After three failed attempts a fresh submission creates a new job.
 
-At worker startup interrupted jobs return to `pending` without consuming an attempt.
+### Recovery
+
+Before `resetStale()` the worker opens a separate SQLite file at the canonical
+database path plus `.worker-lock` and takes `BEGIN EXCLUSIVE` with zero busy
+timeout. A competing worker exits before recovery, polling or claims. This
+connection holds no application data and does not lock the application database.
+It stays open until all active work has settled. Process death releases the OS
+lock even after `SIGKILL`. The file remains in place; its existence does not
+indicate ownership. Never unlink or replace it while a worker may be running.
+
+Before the first claim the worker resets interrupted jobs once, then cancels pending
+Shorts downloads. Interrupted jobs return to `pending` without consuming an attempt.
+If interrupted during chapter lookup, a `ready` media status and a nonempty regular
+file allow the worker to resume chapter lookup without downloading or remuxing again.
+Missing files go through the normal download path.
 For each non-Short video and audio status left at `queued` or `downloading`, the
 worker restores `queued` if the matching job exists and `none` otherwise. A manual
 download request can also recreate a missing job before the next restart.
@@ -385,7 +412,7 @@ For a fresh host, `setup.sh` runs the dependency installer and then the host con
 - systemd units for `vidium-server`, `vidium-worker`, and the `vidium-proxy-check` service/timer
 - pinned Node.js and `yt-dlp` through `scripts/setup/install-dependencies.sh`
 
-The worker handles `SIGTERM`/`SIGINT` by stopping its timers and waiting for the active job and RSS poll. Its unit uses `KillMode=mixed` with `TimeoutStopSec=30min`, so systemd signals the worker first and kills the whole control group only after the grace period. If a forced stop leaves a job in `processing`, startup returns it to `pending` without consuming a retry. Thumbnails are written to a `.part` file and atomically renamed.
+The worker handles `SIGTERM`/`SIGINT` by stopping timers and new claims, then waiting for all active consumers, RSS, Shorts and disk maintenance. Its unit uses `KillMode=mixed` with `TimeoutStopSec=30min`, so systemd signals the worker first and kills the whole control group only after the grace period. If a forced stop leaves jobs in `processing`, startup returns them to `pending` without consuming a retry. Thumbnails are written to a `.part` file and atomically renamed.
 
 Do not rerun `setup.sh` or `scripts/setup/apply-host-config.sh` just to add the download rate limit or fix a missing `/engine/` or `/parts/` alias on an existing server. In particular, the generated nginx template must not replace a Certbot-managed site unless that replacement is intentional and `--force-nginx` is supplied. For targeted nginx changes, edit the active site config directly, then run:
 
