@@ -1,5 +1,5 @@
 import type { DeletedFile } from './lib/disk.ts';
-import type { Job, RunnableType } from './queue/types.ts';
+import type { Job, BackgroundJobType, MetadataResult } from './queue/types.ts';
 import type { DownloadDependencies } from './downloader/processor.ts';
 import type { insertVideos } from './lib/video-mutations.ts';
 import type { VideoEntry } from './lib/video-queries.ts';
@@ -16,7 +16,10 @@ export type RssChannel = ChannelDownloadSettings & {
 
 export interface WorkerRuntimeDependencies extends DownloadDependencies {
   crawlInitial: number;
-  enqueue(type: RunnableType, payload: Record<string, unknown>): void;
+  enqueue(type: BackgroundJobType, payload: Record<string, unknown>): void;
+  fetchMeta(youtubeId: string): Promise<VideoEntry>;
+  videoExists(youtubeId: string): boolean;
+  completeMetadata(id: number, result: MetadataResult): void;
   take(): Job | undefined;
   complete(id: number): void;
   fail(id: number, error: string): void;

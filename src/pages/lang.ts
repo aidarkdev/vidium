@@ -98,6 +98,11 @@ const strings: Record<Lang, Record<string, string>> = {
     'video.add': '+video',
     'video.add.placeholder': 'https://www.youtube.com/watch?v=...',
     'video.added': 'Video added',
+    'video.queued': 'Waiting in the queue…',
+    'video.processing': 'Fetching video details…',
+    'video.failed': 'Could not fetch video details. Try again.',
+    'video.missing': 'Job no longer available. Submit the link again.',
+    'video.poll_error': 'Could not check the job. Submit the link again to check.',
     'video.exists': 'Video already exists',
     'video.error': 'Error adding video',
 
@@ -274,6 +279,11 @@ const strings: Record<Lang, Record<string, string>> = {
     'video.add': '+видео',
     'video.add.placeholder': 'https://www.youtube.com/watch?v=...',
     'video.added': 'Видео добавлено',
+    'video.queued': 'В очереди…',
+    'video.processing': 'Получаем данные видео…',
+    'video.failed': 'Не удалось получить данные видео. Попробуйте снова.',
+    'video.missing': 'Задание больше недоступно. Отправьте ссылку ещё раз.',
+    'video.poll_error': 'Не удалось проверить статус. Отправьте ссылку ещё раз для проверки.',
     'video.exists': 'Видео уже есть',
     'video.error': 'Ошибка добавления видео',
 

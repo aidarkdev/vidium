@@ -228,6 +228,30 @@ have disabled delete buttons in `/admin`. For rollback deploy the previous check
 code and matching assets together with both services stopped. Corrected stale
 statuses persist; rolling back code does not restore deleted files or jobs.
 
+## Asynchronous manual additions (stage 8.3)
+
+Use a full checked deploy, including matching browser assets. Before upgrading,
+pause incoming requests, stop `vidium-server` and `vidium-worker`, verify both are
+stopped, and save the deployed revision, a consistent SQLite backup (including any
+WAL contents) and the configured cookies file. The worker uses the existing
+`YTDLP_COOKIES` path. No new settings or units are needed. Startup replaces the
+old partial `idx_jobs_sequential` once to include metadata. The deploy script
+restarts the worker first and waits up to 30 seconds for `worker started` from
+that systemd invocation in the journal before restarting the server. If this
+fails, keep traffic paused and inspect the worker unit and its journal.
+
+Check both services and open a freshly loaded admin feed. Submit a new video URL,
+check the 202 response and successful status polling, then refresh the feed and
+verify the card. Repeating the URL should report `exists`. Resume traffic.
+
+For rollback stop new submissions and drain metadata jobs with the current worker.
+Stop both services and verify `SELECT count(*) FROM jobs WHERE type='fetch_metadata'
+AND status IN ('pending','processing')` is zero before starting 8.2. That worker
+excludes metadata; completed history can stay. The broader index is compatible.
+Restore matching code and assets together. For an exact rollback or if jobs cannot
+drain, restore the stopped database and cookies backup from before the upgrade,
+without newer WAL/SHM files. This loses subsequent changes.
+
 ## One-time Shorts timestamp upgrade
 
 Fresh and migrated databases use `videos.short_marked_at`. For a database that

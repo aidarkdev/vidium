@@ -1,24 +1,34 @@
-import { fetchMeta } from '../infrastructure/ytdlp.ts';
 import { MANUAL_CHANNEL_ID } from '../lib/channel.ts';
-import { enqueue } from '../queue/repository.ts';
-import {
-  insertVideos,
-  setAudioStatus,
-  setVideoStatus,
-  videoExists,
-} from '../lib/video-mutations.ts';
-import { ingestVideos } from './ingestion.ts';
+import { isValidVideoId } from '../lib/validation.ts';
+import type { VideoEntry } from '../lib/video-queries.ts';
+import type { WorkerRuntimeDependencies } from '../worker-types.ts';
+import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
 
-export async function addVideo(youtubeId: string): Promise<'added' | 'exists' | 'metadata_failed'> {
-  if (videoExists(youtubeId)) return 'exists';
+type MetadataDependencies = IngestionDependencies &
+  Pick<WorkerRuntimeDependencies, 'videoExists' | 'fetchMeta' | 'completeMetadata'>;
 
-  const meta = await fetchMeta(youtubeId).catch(() => null);
-  if (!meta) return 'metadata_failed';
+export async function runMetadata(deps: MetadataDependencies, jobId: number, youtubeId: unknown) {
+  if (!isValidVideoId(youtubeId)) throw new Error('invalid video ID');
+  if (deps.videoExists(youtubeId)) {
+    deps.completeMetadata(jobId, 'exists');
+    return;
+  }
 
-  const inserted = ingestVideos(
-    { insertVideos, enqueue, setVideoStatus, setAudioStatus },
-    [{ ...meta, youtubeId }],
-    { type: 'manual', channelId: MANUAL_CHANNEL_ID },
-  );
-  return inserted.length ? 'added' : 'exists';
+  let meta: VideoEntry;
+  try {
+    meta = await deps.fetchMeta(youtubeId);
+    if (meta.youtubeId !== youtubeId || !meta.title.trim()) throw new Error('invalid metadata');
+  } catch (error) {
+    if (!deps.videoExists(youtubeId)) throw error;
+    deps.completeMetadata(jobId, 'exists');
+    return;
+  }
+  // RSS can win during fetch. Commit the actual outcome alongside the thumbnail.
+  ingestVideos(deps, [meta], {
+    type: 'manual',
+    channelId: MANUAL_CHANNEL_ID,
+    beforeCommit: (inserted) => {
+      deps.completeMetadata(jobId, inserted ? 'added' : 'exists');
+    },
+  });
 }

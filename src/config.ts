@@ -26,7 +26,6 @@ export interface Config {
   // yt-dlp
   YTDLP_PROXY: string;
   PROXY_STATUS_PATH: string;
-  YTDLP_COOKIES: string;
   CRAWL_INITIAL: number;
 
   // Auth
@@ -84,7 +83,6 @@ export const config: Config = {
 
   YTDLP_PROXY: process.env.YTDLP_PROXY ?? '',
   PROXY_STATUS_PATH: process.env.PROXY_STATUS_PATH ?? '',
-  YTDLP_COOKIES: process.env.YTDLP_COOKIES ?? '',
   CRAWL_INITIAL: requiredInteger('CRAWL_INITIAL'),
 
   INVITE_CODE: requiredString('INVITE_CODE'),

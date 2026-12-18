@@ -10,6 +10,7 @@ import {
   enqueue,
   take,
   complete,
+  completeMetadata,
   fail,
   resetStale,
   cancelPendingShorts,
@@ -19,6 +20,7 @@ import {
   downloadAudio,
   crawlChannel,
   fetchChapters,
+  fetchMeta,
 } from './infrastructure/ytdlp.ts';
 import { fetchFeed, fetchShortsFeed } from './infrastructure/rss.ts';
 import {
@@ -35,6 +37,7 @@ import {
   setAudioStatus,
   setDurationIfZero,
   insertVideos,
+  videoExists,
   setVideoChapters,
 } from './lib/video-mutations.ts';
 import {
@@ -46,6 +49,7 @@ import {
 import { remuxAudio } from './infrastructure/ffmpeg.ts';
 import { processDownload } from './downloader/processor.ts';
 import { runChannelCrawl } from './catalog/crawler.ts';
+import { runMetadata } from './catalog/add-video.ts';
 import { pollRss } from './catalog/rss-reader.ts';
 import { pollShorts } from './catalog/shorts-cleaner.ts';
 import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
@@ -63,6 +67,9 @@ const productionDependencies: WorkerRuntimeDependencies = {
   enqueue,
   take,
   complete,
+  completeMetadata,
+  videoExists,
+  fetchMeta,
   fail,
   resetStale,
   downloadVideo,
@@ -137,17 +144,24 @@ export function createWorkerRuntime(
 
     try {
       const data = parseJobPayload(job.payload);
+      if (job.type === 'fetch_metadata') {
+        await runMetadata(dependencies, job.id, data?.youtubeId);
+        return true;
+      }
       if (job.type === 'crawl_channel') {
         await runChannelCrawl(dependencies, data);
-      } else if (job.type === 'fetch_metadata') {
-        throw new Error('unsupported catalog job');
       } else {
         activeDownloads.set(job.id, data?.youtubeId);
         await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
       }
       dependencies.complete(job.id);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg =
+        job.type === 'fetch_metadata'
+          ? 'metadata_failed'
+          : err instanceof Error
+            ? err.message
+            : String(err);
       dependencies.fail(job.id, msg);
       dependencies.error(`job ${job.id} (${job.type}) failed:`, msg);
     } finally {

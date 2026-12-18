@@ -88,8 +88,31 @@ set -euo pipefail
 APP_DIR="$1"
 REVISION="$2"
 
-systemctl restart vidium-server vidium-worker
-systemctl is-active --quiet vidium-server vidium-worker
+systemctl restart vidium-worker
+# Type=simple reports active before SQLite recovery. Check this exact invocation.
+invocation="$(systemctl show -p InvocationID --value vidium-worker)"
+worker_ready=false
+for _ in {1..30}; do
+  if [ -n "${invocation}" ] && journalctl --quiet --no-pager -o cat \
+    "_SYSTEMD_INVOCATION_ID=${invocation}" --grep='^worker started$' | grep -Fx 'worker started' >/dev/null; then
+    worker_ready=true
+    break
+  fi
+  sleep 1
+done
+if [ "${worker_ready}" != true ] || [ "$(systemctl show -p InvocationID --value vidium-worker)" != "${invocation}" ]; then
+  echo "ERROR: worker did not finish startup; server restart skipped." >&2
+  exit 1
+fi
+systemctl is-active --quiet vidium-worker
+systemctl restart vidium-server
+
+check_services() {
+  # A single is-active call with multiple units succeeds if ANY unit is active.
+  systemctl is-active --quiet vidium-server
+  systemctl is-active --quiet vidium-worker
+}
+check_services
 
 healthy=false
 for _ in {1..10}; do
@@ -105,6 +128,7 @@ if [ "${healthy}" != "true" ]; then
   exit 1
 fi
 
+check_services
 printf '%s\n' "${REVISION}" > "${APP_DIR}/.deployed-revision"
 chown root:vidium "${APP_DIR}/.deployed-revision"
 chmod 0640 "${APP_DIR}/.deployed-revision"

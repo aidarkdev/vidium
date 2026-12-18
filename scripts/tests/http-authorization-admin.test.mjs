@@ -400,9 +400,12 @@ test('admin reorders channels and tags and deleting a tag cascades assignments',
   );
 });
 
-test('add-video uses fake yt-dlp and handles invalid URLs and metadata failures', async () => {
+test('add-video validates URLs and only the worker runs yt-dlp and retries failures', async () => {
   const admin = h.seedUser({ login: 'video-admin', role: 'admin' });
   const session = h.sessionCookie(admin);
+  const { createWorkerRuntime } = await import('../../src/worker.ts');
+  const worker = createWorkerRuntime();
+  const status = (id) => h.noOrigin(`/api/admin/video/job/${id}`, { cookie: session.header });
 
   assert.deepEqual(
     await h.readJson(
@@ -417,19 +420,38 @@ test('add-video uses fake yt-dlp and handles invalid URLs and metadata failures'
   );
   assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM videos').get().count, 0);
 
-  assert.deepEqual(
-    await h.readJson(
+  const submitFailure = async () =>
+    h.readJson(
       await h.sameOrigin('/api/video', {
         method: 'POST',
         cookie: session.header,
         json: { url: 'https://www.youtube.com/watch?v=failmeta001' },
       }),
-      502,
-    ),
-    { error: 'failed to fetch video metadata' },
-  );
+      202,
+    );
+  const failed = await submitFailure();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await worker.runNextJob();
+    assert.deepEqual(
+      await h.readJson(await status(failed.jobId), 200),
+      attempt < 3
+        ? { ok: true, status: 'pending' }
+        : { ok: true, status: 'failed', error: 'metadata_failed' },
+    );
+  }
+  assert.equal(h.db.prepare('SELECT attempts FROM jobs').get().attempts, 3);
   assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM videos').get().count, 0);
-  assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count, 0);
+  const retry = await submitFailure();
+  assert.notEqual(retry.jobId, failed.jobId);
+  await h.readJson(
+    await h.sameOrigin('/api/admin/job/delete', {
+      method: 'POST',
+      cookie: session.header,
+      json: { jobId: retry.jobId },
+    }),
+    200,
+  );
+  await h.readJson(await status(retry.jobId), 404);
 
   const success = await h.readJson(
     await h.sameOrigin('/api/video', {
@@ -437,9 +459,16 @@ test('add-video uses fake yt-dlp and handles invalid URLs and metadata failures'
       cookie: session.header,
       json: { url: 'https://youtu.be/goodmeta001?t=2' },
     }),
-    200,
+    202,
   );
-  assert.deepEqual(success, { ok: true, status: 'added', youtubeId: 'goodmeta001' });
+  assert.deepEqual(success, { ok: true, status: 'queued', youtubeId: 'goodmeta001', jobId: 3 });
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM videos').get().count, 0);
+  await worker.runNextJob();
+  assert.deepEqual(await h.readJson(await status(success.jobId), 200), {
+    ok: true,
+    status: 'done',
+    result: 'added',
+  });
   const video = h.db
     .prepare(`
       SELECT channel_id, youtube_id, title, date, duration, source_type,
@@ -461,7 +490,7 @@ test('add-video uses fake yt-dlp and handles invalid URLs and metadata failures'
     },
   );
   assert.deepEqual(
-    { ...h.db.prepare('SELECT type, payload, status FROM jobs').get() },
+    { ...h.db.prepare("SELECT type, payload, status FROM jobs WHERE status='pending'").get() },
     {
       type: 'download_thumbnail',
       payload: '{"youtubeId":"goodmeta001"}',

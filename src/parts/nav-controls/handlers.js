@@ -6,8 +6,9 @@ function setMsg(part, prefix, message, status) {
   part.set({ [`${prefix}Msg`]: message, [`${prefix}MsgStatus`]: status });
 }
 
-async function postJson(url, body) {
+async function postJson(url, body, signal) {
   const res = await fetch(url, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -19,6 +20,46 @@ async function postJson(url, body) {
     throw error;
   }
   return data;
+}
+
+function stopVideo(part) {
+  clearTimeout(part.private.videoTimer);
+  part.private.videoAbort?.abort();
+  part.private.videoAbort = null;
+  if (part.state.videoPending) part.set({ videoPending: false, videoMsg: '', videoMsgStatus: '' });
+}
+
+function finishVideo(part, message, status) {
+  part.private.videoAbort = null;
+  part.set({ videoPending: false, videoMsg: message, videoMsgStatus: status });
+  if (status === 'ok') part.set('eventVideoReset', part.state.eventVideoReset + 1);
+}
+
+function scheduleVideoPoll(part, jobId, signal) {
+  part.private.videoTimer = setTimeout(async () => {
+    try {
+      const res = await fetch(`/api/admin/video/job/${jobId}`, { signal });
+      if (signal.aborted) return;
+      if (res.status === 404) return finishVideo(part, part.state.videoMissing, 'error');
+      if (!res.ok) throw new Error('status unavailable');
+      const job = await res.json();
+      if (signal.aborted) return;
+      if (!job.ok) throw new Error('invalid response');
+      if (job.status === 'pending' || job.status === 'processing') {
+        const msg = job.status === 'pending' ? part.state.videoQueued : part.state.videoProcessing;
+        setMsg(part, 'video', msg, '');
+        scheduleVideoPoll(part, jobId, signal);
+        return;
+      }
+      if (job.status === 'failed') return finishVideo(part, part.state.videoFailed, 'error');
+      if (job.status !== 'done') throw new Error('invalid status');
+      if (job.result === 'added') return finishVideo(part, part.state.videoAdded, 'ok');
+      if (job.result === 'exists') return finishVideo(part, part.state.videoExists, 'warn');
+      throw new Error('invalid result');
+    } catch {
+      if (!signal.aborted) finishVideo(part, part.state.videoPollError, 'error');
+    }
+  }, 2000);
 }
 
 export default {
@@ -53,22 +94,23 @@ export default {
     },
     'submit [data-action="add-video"]': async (part, event) => {
       event.preventDefault();
-      const form = event.target;
-      setMsg(part, 'video', '', '');
+      if (part.state.videoPending) return;
+      const url = event.target.elements.url.value.trim();
+      const controller = new AbortController();
+      part.private.videoAbort = controller;
+      part.set({ videoPending: true, videoMsg: '', videoMsgStatus: '' });
       try {
-        const data = await postJson('/api/video', { url: form.elements.url.value.trim() });
-        if (data.status === 'exists') {
-          part.set('videoDetailsOpen', false);
-          return setMsg(part, 'video', part.state.videoExists, 'warn');
+        const data = await postJson('/api/video', { url }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (data.status === 'exists') return finishVideo(part, part.state.videoExists, 'warn');
+        if (data.status !== 'queued' || !Number.isSafeInteger(data.jobId) || data.jobId <= 0) {
+          throw new Error('invalid response');
         }
-        if (data.status !== 'added') throw new Error('invalid response');
-        part.set({
-          videoDetailsOpen: false,
-          eventVideoReset: part.state.eventVideoReset + 1,
-        });
-        setMsg(part, 'video', part.state.videoAdded, 'ok');
+        setMsg(part, 'video', part.state.videoQueued, '');
+        scheduleVideoPoll(part, data.jobId, controller.signal);
       } catch (error) {
-        setMsg(part, 'video', error.userMessage || part.state.videoError, 'error');
+        if (!controller.signal.aborted)
+          finishVideo(part, error.userMessage || part.state.videoError, 'error');
       }
     },
     'change [data-action="toggle-edit"]': (part, event) => {
@@ -122,6 +164,7 @@ export default {
     },
     dropdownOpen: (part, value) => {
       if (!part.refs.dropdown || !part.refs.summary) return;
+      if (!value) stopVideo(part);
       part.refs.dropdown.open = value;
       part.refs.summary.setAttribute('aria-expanded', value ? 'true' : 'false');
     },
@@ -137,6 +180,10 @@ export default {
     channelMsgStatus: (part, value) => {
       part.refs.channelMsg.className = fieldClass(value);
     },
+    videoPending: (part, value) => {
+      part.refs.videoSubmit.disabled = value;
+      part.refs.videoUrl.disabled = value;
+    },
     videoMsg: (part, value) => {
       part.refs.videoMsg.textContent = value;
     },
@@ -147,10 +194,13 @@ export default {
       part.refs.channelDetails.open = value;
     },
     videoDetailsOpen: (part, value) => {
+      if (!value) stopVideo(part);
       part.refs.videoDetails.open = value;
     },
   },
   onMount: (part) => {
+    part.private.onPageHide = () => stopVideo(part);
+    window.addEventListener('pagehide', part.private.onPageHide);
     part.private.onDocClick = (event) => {
       if (!part.refs.dropdown) return;
       if (!part.refs.dropdown.open) return;
@@ -166,6 +216,8 @@ export default {
     document.addEventListener('keydown', part.private.onKey);
   },
   onDestroy: (part) => {
+    window.removeEventListener('pagehide', part.private.onPageHide);
+    stopVideo(part);
     document.removeEventListener('click', part.private.onDocClick);
     document.removeEventListener('keydown', part.private.onKey);
   },

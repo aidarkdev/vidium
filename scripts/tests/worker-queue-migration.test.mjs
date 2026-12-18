@@ -50,6 +50,24 @@ test('jobs upgrade preserves history, deleted high IDs, indexes and subsequent w
   assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
 });
 
+test('8.2 sequential index is replaced once to cover metadata claims', (t) => {
+  const db = legacy(t);
+  initializeJobs(db);
+  db.exec(`DROP INDEX idx_jobs_sequential;
+    CREATE INDEX idx_jobs_sequential ON jobs(status,priority DESC,created_at,id)
+    WHERE status='pending' AND type != 'fetch_metadata';
+    INSERT INTO jobs(type,priority) VALUES ('fetch_metadata',10);`);
+  initializeJobs(db);
+  const first = db
+    .prepare(`SELECT type FROM jobs INDEXED BY idx_jobs_sequential
+    WHERE status='pending' ORDER BY priority DESC,created_at,id LIMIT 1`)
+    .get();
+  assert.equal(first.type, 'fetch_metadata');
+  const version = db.prepare('PRAGMA schema_version').get();
+  initializeJobs(db);
+  assert.deepEqual(db.prepare('PRAGMA schema_version').get(), version);
+});
+
 test('jobs upgrade keeps AUTOINCREMENT even after all jobs were removed', (t) => {
   const db = legacy(t);
   db.exec('DELETE FROM jobs');
