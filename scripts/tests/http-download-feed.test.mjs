@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createHttpHarness } from './http-test-helpers.mjs';
 
 const h = await createHttpHarness('download-feed');
+const { loadFeedPage } = await import('../../src/catalog/feed.ts');
 const { createWorkerRuntime } = await import('../../src/worker.ts');
 const queue = await import('../../src/queue/repository.ts');
 const mutations = await import('../../src/catalog/video-mutations.ts');
@@ -678,6 +679,38 @@ async function comparePage(path, query, options = {}, id = 'feed-card-pager') {
   }
   return api;
 }
+
+test('manual pagination and since retain videos after channel deletion', async () => {
+  const channel = h.seedChannel({ guestVisible: true });
+  const orphan = h.seedVideo({ channelId: channel.id, sourceType: 'manual' });
+  h.db.prepare("UPDATE videos SET created_at = '2000-01-01' WHERE uid = ?").run(orphan.uid);
+  h.db.prepare('DELETE FROM channels WHERE id = ?').run(channel.id);
+  for (let i = 0; i < 42; i++) h.seedVideo({ channelId: 1, sourceType: 'manual' });
+
+  const user = { cookie: h.sessionCookie(h.seedUser()).header };
+  const last = await comparePage('/feed/manual?page=2', 'tag=manual&page=2', user);
+  assert.equal(last.total, 43);
+  assert.equal(last.pageCount, 2);
+  assert.equal(last.cards.length, 1);
+  assert.equal(last.cards[0].uid, orphan.uid);
+  assert.equal(last.cards[0].channelId, null);
+  const rows = await h.readJson(await h.noOrigin('/api/since?t=0&tag=manual', user), 200);
+  assert.deepEqual(rows.at(-1), last.cards[0]);
+  const guest = await comparePage('/feed', 'tag=manual');
+  assert.ok(!guest.cards.some((card) => card.uid === orphan.uid));
+  assert.deepEqual(await h.readJson(await h.noOrigin(`/api/status?ids=${orphan.uid}`), 200), {});
+});
+
+test('feed loader normalizes page numbers before calculating offsets', () => {
+  const channel = h.seedChannel({ guestVisible: true });
+  for (let i = 0; i < 43; i++) h.seedVideo({ channelId: channel.id });
+  for (const mode of ['guest', 'user']) {
+    const load = (page) => loadFeedPage(mode, { page, tag: 'all', channelId: 0 });
+    const first = load(1);
+    for (const page of [-1, 0, NaN, Infinity, 1.5]) assert.deepEqual(load(page), first);
+    assert.deepEqual(load(2.5), load(2));
+  }
+});
 
 test('feed pages, since, player and admin retain distinct visibility and timestamp rules', async () => {
   const visible = h.seedChannel({ name: 'visible', guestVisible: true });

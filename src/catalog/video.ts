@@ -5,7 +5,7 @@ import type { MediaStatus, VideoChapter } from './video-types.ts';
 export type PublicVideoRow = {
   uid: string;
   title: string;
-  channelId: number;
+  channelId: number | null;
   channelName: string;
   date: string;
   duration: number;

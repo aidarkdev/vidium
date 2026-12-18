@@ -25,7 +25,6 @@ const withoutPolitics = `${visible} AND NOT EXISTS (
 
 const allRows = `SELECT ${PUBLIC_VIDEO_COLUMNS} ${videos} LEFT ${channels}`;
 const taggedRows = `SELECT ${PUBLIC_VIDEO_COLUMNS} ${tagged} ${channels}`;
-const manualRows = `SELECT ${PUBLIC_VIDEO_COLUMNS} ${videos} ${channels}`;
 
 function pageStatements(where: string, select = allRows, countFrom = videos, order = byDate) {
   return {
@@ -40,7 +39,7 @@ const userPages = {
   tag: pageStatements(`ct.tag = ? AND ${visible}`, taggedRows, tagged),
   withoutPolitics: pageStatements(withoutPolitics),
   ready: pageStatements(ready, allRows, videos, byReady),
-  manual: pageStatements(manual, manualRows, videos, byCreation),
+  manual: pageStatements(manual, allRows, videos, byCreation),
 };
 const guestPages = {
   all: pageStatements(guest, allRows, `${videos} ${channels}`),
@@ -59,7 +58,8 @@ export function loadFeedPage(mode: ViewerMode, query: FeedQuery) {
   function read(statements: typeof userPages.all, ...params: (number | string)[]) {
     const total = (statements.count.get(...params) as { count: number }).count;
     const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-    const page = Math.min(query.page, pageCount);
+    const requested = Math.floor(query.page);
+    const page = Number.isFinite(requested) && requested > 0 ? Math.min(requested, pageCount) : 1;
     const cards = statements.rows.all(
       ...params,
       PAGE_SIZE,
@@ -88,7 +88,7 @@ const since = {
     `${taggedRows} WHERE v.created_at > ? AND ct.tag = ? AND ${visible} ORDER BY ${byDate} LIMIT 50`,
   ),
   manual: db.prepare(
-    `${manualRows} WHERE v.created_at > ? AND ${manual} ORDER BY ${byCreation} LIMIT 50`,
+    `${allRows} WHERE v.created_at > ? AND ${manual} ORDER BY ${byCreation} LIMIT 50`,
   ),
   ready: db.prepare(`${allRows} WHERE ${ready} AND v.ready_at > ? ORDER BY ${byReady} LIMIT 50`),
 };
