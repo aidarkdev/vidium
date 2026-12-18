@@ -117,8 +117,10 @@ If a hashed asset returns 404, restarting Node will not fix it — run `scripts/
 `/static/js/media-queue.js` owns the browser queue (`vidium:media-queue:v1`).
 The feed and queue panel keep the newest entry per media kind and public UID.
 After `/api/status` returns, the panel rereads storage and updates only pending
-entries whose `addedAt` and status still match the request. A local storage
-failure does not cancel an accepted download. Roll back the assets and manifest
+entries whose `addedAt`, optional `entryId` and status still match the request.
+New entries get a random ID so re-adding within the same millisecond is safe.
+If storage fails, the panel keeps the last known list and continues polling
+pending entries. An accepted download stays active. Roll back the assets and manifest
 together without clearing the queue.
 
 Verify static module delivery after nginx changes:

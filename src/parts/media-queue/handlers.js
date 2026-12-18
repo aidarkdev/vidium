@@ -36,7 +36,8 @@ function acknowledgeQueue(part) {
 }
 
 function queueState(result) {
-  return { items: result.items ?? [], storageError: Boolean(result.error) };
+  if (result.error) return { storageError: true };
+  return { items: result.items, storageError: false };
 }
 
 function stopPolling(part) {
@@ -74,7 +75,11 @@ async function poll(part) {
     if (controller.signal.aborted) return;
     const next = queueState(mergeQueueStatuses(requested, statuses));
     part.private.pollErrorReported = false;
-    if (next.storageError || JSON.stringify(next.items) !== JSON.stringify(part.state.items)) {
+    if (
+      next.storageError ||
+      part.state.storageError ||
+      JSON.stringify(next.items) !== JSON.stringify(part.state.items)
+    ) {
       part.set(next);
     }
   } catch (error) {
@@ -108,6 +113,9 @@ export default {
     },
   },
   state: {
+    storageError: (part) => {
+      part.refs.items.innerHTML = itemsHtml(part.state);
+    },
     items: (part) => {
       part.refs.items.innerHTML = itemsHtml(part.state);
       schedulePoll(part, 0);

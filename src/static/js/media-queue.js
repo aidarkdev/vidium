@@ -11,6 +11,10 @@ function itemKey(item) {
   return `${item.type}:${item.uid}`;
 }
 
+function sameEntry(a, b) {
+  return a.addedAt === b.addedAt && a.entryId === b.entryId;
+}
+
 function normalizeItem(value) {
   if (!value || typeof value !== 'object') return null;
   if (typeof value.uid !== 'string' || !UID_RE.test(value.uid) || !validMediaType(value.type))
@@ -22,6 +26,7 @@ function normalizeItem(value) {
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : value.uid,
     status: typeof value.status === 'string' && value.status ? value.status : 'none',
     addedAt: Number.isFinite(value.addedAt) ? value.addedAt : 0,
+    ...(typeof value.entryId === 'string' && { entryId: value.entryId }),
   };
 }
 
@@ -71,6 +76,8 @@ export function addQueueItem(value) {
   if (!item) return { error: 'invalid' };
   const previous = current.items.find((entry) => itemKey(entry) === itemKey(item));
   item.addedAt = Math.max(Date.now(), (previous?.addedAt ?? 0) + 1);
+  // randomUUID is unavailable on plain HTTP.
+  item.entryId = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
   const result = writeQueue(normalizeItems([...current.items, item]));
   if (!result.error) window.dispatchEvent(new CustomEvent(QUEUE_ITEM_ADDED_EVENT));
   return result;
@@ -80,7 +87,7 @@ export function removeQueueItem(target) {
   const current = readQueue();
   if (current.error) return current;
   const items = current.items.filter(
-    (item) => itemKey(item) !== itemKey(target) || item.addedAt !== target.addedAt,
+    (item) => itemKey(item) !== itemKey(target) || !sameEntry(item, target),
   );
   return items.length === current.items.length ? current : writeQueue(items);
 }
@@ -92,7 +99,7 @@ export function mergeQueueStatuses(requested, statuses) {
   let changed = false;
   for (const item of current.items) {
     const original = snapshot.get(itemKey(item));
-    if (original?.addedAt !== item.addedAt || original.status !== item.status) continue;
+    if (!original || !sameEntry(original, item) || original.status !== item.status) continue;
     const status = statuses[item.uid]?.[item.type];
     if (typeof status !== 'string' || !status || status === item.status) continue;
     item.status = status;

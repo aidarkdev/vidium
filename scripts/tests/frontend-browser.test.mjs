@@ -2040,18 +2040,81 @@ browserTest(
   },
 );
 
-for (const edit of ['add B', 'remove A', 're-add A']) {
+browserTest(
+  'queue panel keeps rows and retries after failed status and removal writes',
+  async (page) => {
+    await page.clock.install();
+    const items = [
+      { uid: UID_ONE, type: 'video', title: 'A', status: 'queued', addedAt: 2 },
+      { uid: UID_TWO, type: 'audio', title: 'B', status: 'ready', addedAt: 1 },
+    ];
+    await page.evaluate(
+      ([key, rows]) => {
+        localStorage.setItem(key, JSON.stringify(rows));
+        const save = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+          if (name === key) throw new DOMException('full', 'QuotaExceededError');
+          return save.call(this, name, value);
+        };
+        window.restoreWrites = () => {
+          Storage.prototype.setItem = save;
+        };
+      },
+      [queueKey, items],
+    );
+    await page.route('**/api/status?*', (route) =>
+      route.fulfill({ json: { [UID_ONE]: { video: 'ready' } } }),
+    );
+    await mountRealPart(page, { partName: 'media-queue', id: 'queue', state: mediaQueueState() });
+    await page.locator('[data-action="open"]').click();
+    await page.clock.runFor(1);
+    await page.getByText('Storage error').waitFor();
+    assert.equal(await page.locator('.media-queue-row').count(), 2);
+    assert.deepEqual((await partState(page, 'queue')).items, items);
+    await page.locator(`[data-action="remove"][data-uid="${UID_TWO}"]`).click();
+    assert.equal(await page.locator('.media-queue-row').count(), 2);
+    assert.deepEqual((await partState(page, 'queue')).items, items);
+    assert.deepEqual(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), queueKey),
+      items,
+    );
+    await page.evaluate(() => window.restoreWrites());
+    await page.clock.runFor(5000);
+    await page.getByText('Storage error').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.media-queue-status-ready').count(), 2);
+    assert.equal(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key))[0].status, queueKey),
+      'ready',
+    );
+  },
+);
+
+for (const edit of [
+  'add B',
+  'remove A',
+  're-add A',
+  'remove and re-add A in the same millisecond',
+]) {
   browserTest(`media queue preserves a second tab's ${edit} during a poll`, async (page) => {
+    const sameTime = edit.startsWith('remove and');
+    if (sameTime) await page.clock.setFixedTime(new Date('2026-08-16T12:00:00Z'));
     const popup = page.waitForEvent('popup');
     await page.evaluate(() => {
       window.open('/');
     });
     const other = await popup;
     await other.waitForLoadState();
-    const a = { uid: UID_ONE, type: 'video', title: 'A', status: 'queued', addedAt: 1 };
-    await page.evaluate(
-      ([key, item]) => localStorage.setItem(key, JSON.stringify([item])),
-      [queueKey, a],
+    const a = await page.evaluate(
+      async ([key, uid, frozen]) => {
+        const item = { uid, type: 'video', title: 'A', status: 'queued', addedAt: 1 };
+        if (frozen) {
+          const { addQueueItem } = await import('/static/js/media-queue.js');
+          return addQueueItem(item).items[0];
+        }
+        localStorage.setItem(key, JSON.stringify([item]));
+        return item;
+      },
+      [queueKey, UID_ONE, sameTime],
     );
     const held = Promise.withResolvers();
     await page.route('**/api/status?*', (route) => held.resolve(route), { times: 1 });
@@ -2061,9 +2124,14 @@ for (const edit of ['add B', 'remove A', 're-add A']) {
     assert.equal(new URL(route.request().url()).searchParams.get('ids'), UID_ONE);
 
     let expected = [];
-    if (edit === 'remove A') {
-      await other.evaluate((key) => localStorage.setItem(key, '[]'), queueKey);
-    } else {
+    if (edit === 'remove A' || sameTime) {
+      await other.evaluate(async (item) => {
+        const { removeQueueItem } = await import('/static/js/media-queue.js');
+        removeQueueItem(item);
+      }, a);
+      assert.equal(await other.evaluate((key) => localStorage.getItem(key), queueKey), '[]');
+    }
+    if (edit !== 'remove A') {
       const uid = edit === 'add B' ? UID_TWO : UID_ONE;
       await other.route('**/api/download', (r) =>
         r.fulfill({ json: { ok: true, status: 'queued' } }),
@@ -2074,7 +2142,7 @@ for (const edit of ['add B', 'remove A', 're-add A']) {
       await mountRealPart(other, {
         partName: 'feed-card-pager',
         id: 'pager',
-        state: feedPagerState({ cards: [card({ uid })] }),
+        state: feedPagerState({ cards: [card({ uid, title: edit === 'add B' ? 'B' : 'A' })] }),
       });
       await other.locator('[data-action="download"][data-type="video"]').click();
       await other.waitForFunction(
@@ -2082,7 +2150,8 @@ for (const edit of ['add B', 'remove A', 're-add A']) {
       );
       expected = await other.evaluate((key) => JSON.parse(localStorage.getItem(key)), queueKey);
       assert.equal(expected[0].uid, uid);
-      assert.ok(expected[0].addedAt > a.addedAt);
+      if (sameTime) assert.equal(expected[0].addedAt, a.addedAt);
+      else assert.ok(expected[0].addedAt > a.addedAt);
       if (edit === 'add B') expected[1] = { ...a, status: 'ready' };
     }
     await route.fulfill({ json: { [UID_ONE]: { video: 'ready' } } });
