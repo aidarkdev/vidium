@@ -1,18 +1,20 @@
-import type { WorkerRuntimeDependencies } from '../worker-types.ts';
+import type { PollDependencies } from './rss-reader.ts';
 
-type ShortsCleanerDependencies = Pick<
-  WorkerRuntimeDependencies,
-  | 'shortsCleanerEnabled'
-  | 'getRssChannels'
-  | 'fetchShortsFeed'
-  | 'markShorts'
-  | 'prepareShortCleanup'
-  | 'removeShortFiles'
-  | 'finishShortCleanup'
-  | 'mediaDir'
-  | 'error'
-  | 'sleep'
->;
+export interface ShortsCleanerDependencies extends PollDependencies {
+  mediaDir: string;
+  shortsCleanerEnabled(): boolean;
+  fetchShortsFeed(youtubeChannelId: string): Promise<string[]>;
+  markShorts(channelId: number, ids: string[]): void;
+  prepareShortCleanup(): Set<string>;
+  removeShortFiles(
+    mediaDir: string,
+    ids: Set<string>,
+    stillEnabled: () => boolean,
+    onError: (...args: unknown[]) => void,
+    isDownloadActive: (youtubeId: string) => boolean,
+  ): Promise<Set<string>>;
+  finishShortCleanup(ids: Set<string>): void;
+}
 
 const CHANNEL_DELAY_MS = 1500;
 

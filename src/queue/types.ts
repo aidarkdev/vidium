@@ -1,3 +1,7 @@
+export type WorkerLimits = { media_slots: number; thumbnail_slots: number; ytdlp_limit: number };
+export const jobGroups = ['catalog', 'media', 'thumbnail'] as const;
+export type JobGroup = (typeof jobGroups)[number];
+
 export type DownloadType = 'download_video' | 'download_audio' | 'download_thumbnail';
 export type VideoPayload = { youtubeId: string };
 export type CrawlPayload = { channelId: number; url: string };

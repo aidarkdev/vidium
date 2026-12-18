@@ -51,13 +51,45 @@ import {
   updateLastCrawled,
 } from './lib/channel.ts';
 import { remuxAudio } from './infrastructure/ffmpeg.ts';
-import { createConsumers } from './queue/consumer.ts';
+import { mediaSlots } from './infrastructure/ytdlp-executor.ts';
+import type { DownloadDependencies } from './downloader/processor.ts';
+import { createConsumers, type ConsumerDependencies } from './queue/consumer.ts';
+import { createDispatcher, type DispatcherDependencies } from './queue/dispatcher.ts';
+import type { JobGroup } from './queue/types.ts';
 import { readLimits } from './queue/limits.ts';
 import { acquireWorkerLock } from './queue/worker-lock.ts';
-import { pollRss } from './catalog/rss-reader.ts';
-import { pollShorts } from './catalog/shorts-cleaner.ts';
-import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
-export type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
+import { pollRss, type RssReaderDependencies } from './catalog/rss-reader.ts';
+import { pollShorts, type ShortsCleanerDependencies } from './catalog/shorts-cleaner.ts';
+
+export interface WorkerRuntimeDependencies
+  extends ConsumerDependencies,
+    DispatcherDependencies,
+    DownloadDependencies,
+    RssReaderDependencies,
+    ShortsCleanerDependencies {
+  downloadVideo: typeof downloadVideo;
+  downloadAudio: typeof downloadAudio;
+  fetchChapters: typeof fetchChapters;
+  drainYtdlp(): void;
+  resetStale(): void;
+  cancelPendingShorts(): void;
+  checkDisk(
+    onDeleted: (file: DeletedFile) => void,
+    isDownloadActive: (youtubeId: string) => boolean,
+  ): Promise<void>;
+  purgeExpired(): void;
+  setInterval(handler: () => void, timeout: number): unknown;
+  clearInterval(id: unknown): void;
+  log(...args: unknown[]): void;
+}
+
+export interface WorkerRuntime {
+  start(): void;
+  stop(signal: string): Promise<void>;
+  runNextJob(group: JobGroup): Promise<boolean>;
+  startRssPoll(): Promise<void> | undefined;
+  startShortsPoll(): Promise<void> | undefined;
+}
 
 const POLL_INTERVAL_MS = 2000;
 const RSS_INTERVAL_MS = 30 * 60 * 1000;
@@ -123,7 +155,22 @@ export function createWorkerRuntime(
   let lock: ReturnType<typeof acquireWorkerLock> | undefined;
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
-  const consumers = createConsumers(dependencies, () => stopping);
+  const downloads = mediaSlots.map<DownloadDependencies>((slot) => ({
+    mediaDir: dependencies.mediaDir,
+    isMediaReady: dependencies.isMediaReady,
+    setVideoStatus: dependencies.setVideoStatus,
+    setAudioStatus: dependencies.setAudioStatus,
+    setDurationIfZero: dependencies.setDurationIfZero,
+    setVideoChapters: dependencies.setVideoChapters,
+    remuxAudio: dependencies.remuxAudio,
+    fetch: dependencies.fetch,
+    error: dependencies.error,
+    downloadVideo: (id, dir) => dependencies.downloadVideo(id, dir, slot),
+    downloadAudio: (id, dir) => dependencies.downloadAudio(id, dir, slot),
+    fetchChapters: (id) => dependencies.fetchChapters(id, slot),
+  }));
+  const dispatch = createDispatcher(dependencies, (index) => downloads[index]);
+  const consumers = createConsumers(dependencies, () => stopping, dispatch);
   const { startJobDrains, isDownloadActive } = consumers;
   let activeDisk: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;

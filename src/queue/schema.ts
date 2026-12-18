@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { JobGroup } from './types.ts';
 
 // Keep partial-index predicates identical to the claim queries.
 export const groups = {
@@ -6,7 +7,7 @@ export const groups = {
   catalog: "type IN ('crawl_channel', 'fetch_metadata')",
   media: "type IN ('download_video', 'download_audio')",
   thumbnail: "type = 'download_thumbnail'",
-};
+} satisfies Record<JobGroup | 'sequential', string>;
 
 export function pendingWhere(predicate: string): string {
   return predicate ? `status = 'pending' AND ${predicate}` : `status = 'pending'`;

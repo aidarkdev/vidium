@@ -1,12 +1,21 @@
 import type { CrawlPayload } from '../queue/types.ts';
-import type { WorkerRuntimeDependencies } from '../worker-types.ts';
-import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
+import type { VideoEntry } from './video-types.ts';
+import {
+  ingestVideos,
+  type ChannelDownloadSettings,
+  type IngestionDependencies,
+} from './ingestion.ts';
 
-type CrawlerDependencies = IngestionDependencies &
-  Pick<
-    WorkerRuntimeDependencies,
-    'crawlChannel' | 'crawlInitial' | 'getChannelById' | 'updateChannelYoutubeId'
-  >;
+export interface CrawlerDependencies extends IngestionDependencies {
+  crawlInitial: number;
+  crawlChannel(
+    channelUrl: string,
+    start: number,
+    end: number,
+  ): Promise<{ channelYoutubeId: string; entries: VideoEntry[] }>;
+  getChannelById(channelId: number): ChannelDownloadSettings | undefined;
+  updateChannelYoutubeId(channelId: number, youtubeChannelId: string): void;
+}
 
 export async function runChannelCrawl(
   dependencies: CrawlerDependencies,

@@ -1,11 +1,14 @@
 import { isValidVideoId } from '../lib/validation.ts';
 import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
 import type { VideoEntry } from './video-types.ts';
-import type { WorkerRuntimeDependencies } from '../worker-types.ts';
+import type { MetadataResult } from '../queue/types.ts';
 import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
 
-type MetadataDependencies = IngestionDependencies &
-  Pick<WorkerRuntimeDependencies, 'videoExists' | 'fetchMeta' | 'completeMetadata'>;
+export interface MetadataDependencies extends IngestionDependencies {
+  videoExists(youtubeId: string): boolean;
+  fetchMeta(youtubeId: string): Promise<VideoEntry>;
+  completeMetadata(id: number, result: MetadataResult): void;
+}
 
 export async function runMetadata(deps: MetadataDependencies, jobId: number, youtubeId: unknown) {
   if (!isValidVideoId(youtubeId)) throw new Error('invalid video ID');
