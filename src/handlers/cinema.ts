@@ -20,6 +20,7 @@ import {
   requireSession,
 } from '../lib/http.ts';
 import { isValidUid } from '../lib/validation.ts';
+import { mediaRedirect } from '../storage/paths.ts';
 import { renderCinemaPage } from '../pages/cinema.ts';
 import { renderPlayerPage } from '../pages/player.ts';
 
@@ -67,7 +68,7 @@ export function handleCinemaMedia(
   res.writeHead(200, {
     'Content-Type': 'video/mp4',
     'Cache-Control': NO_STORE,
-    'X-Accel-Redirect': `/protected_media/cinema/${uid}.mp4`,
+    'X-Accel-Redirect': mediaRedirect('cinema', uid),
   });
   res.end();
 }

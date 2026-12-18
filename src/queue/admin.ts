@@ -4,6 +4,7 @@ import { db, immediate } from '../lib/db.ts';
 import { isValidVideoId } from '../lib/validation.ts';
 import { deleteVideoByYoutubeId, setMediaStatusesNone } from '../lib/video-mutations.ts';
 import { getVideoByYoutubeId } from '../lib/video-queries.ts';
+import { mediaPath } from '../storage/paths.ts';
 import { activeJobSql, getJobAdminById } from './repository.ts';
 import { groups, jobYoutubeId } from './schema.ts';
 
@@ -72,6 +73,8 @@ function unlinkIfExists(path: string): boolean {
 
 export function deleteMedia(youtubeId: string, scope: 'files' | 'video') {
   if (!isValidVideoId(youtubeId)) throw new Error('invalid video ID');
+  const videoPath = mediaPath(config.MEDIA_DIR, 'video', youtubeId);
+  const audioPath = mediaPath(config.MEDIA_DIR, 'audio', youtubeId);
   return immediate(() => {
     const busy = scope === 'video' ? processingAny : processingMedia;
     if (busy.get(youtubeId)) return 'processing';
@@ -83,9 +86,9 @@ export function deleteMedia(youtubeId: string, scope: 'files' | 'video') {
     let audioDeleted: boolean;
     let resetVideo = false;
     try {
-      videoDeleted = unlinkIfExists(`${config.MEDIA_DIR}/videos/${youtubeId}.mp4`);
+      videoDeleted = unlinkIfExists(videoPath);
       resetVideo = videoDeleted || status?.video_status === 'ready';
-      audioDeleted = unlinkIfExists(`${config.MEDIA_DIR}/audio/${youtubeId}.m4a`);
+      audioDeleted = unlinkIfExists(audioPath);
     } catch {
       // Only reconcile the first file if its absence was confirmed before the error.
       if (resetVideo && !activeJob.get('download_video', youtubeId)) {

@@ -6,9 +6,10 @@
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config.ts';
-import { db } from './db.ts';
+import { db } from '../lib/db.ts';
+import { isValidVideoId } from '../lib/validation.ts';
 import { getDiskUsageRatio } from './disk-status.ts';
-import { isValidVideoId } from './validation.ts';
+import { mediaDirectory, mediaExtension } from './paths.ts';
 
 // ── Cleanup ───────────────────────────────────────────────────────────────────
 
@@ -26,8 +27,8 @@ interface FileEntry extends DeletedFile {
 }
 
 function collectFiles(type: MediaType, isProtected: (id: string) => boolean): FileEntry[] {
-  const dir = join(config.MEDIA_DIR, type === 'video' ? 'videos' : 'audio');
-  const extension = type === 'video' ? '.mp4' : '.m4a';
+  const dir = mediaDirectory(config.MEDIA_DIR, type);
+  const extension = mediaExtension(type);
   const files: FileEntry[] = [];
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
   for (const name of readdirSync(dir)) {

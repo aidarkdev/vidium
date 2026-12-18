@@ -1,6 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { downloadKinds, mediaDirectory } from '../storage/paths.ts';
 import { db } from './db.ts';
 import { isValidVideoId } from './validation.ts';
 
@@ -76,9 +77,11 @@ export async function removeShortFiles(
   readDir = readdir,
 ): Promise<Set<string>> {
   const cleaned = new Set(ids);
-  for (const name of ['videos', 'audio', 'thumbs']) {
+  // The candidate snapshot may be stale after any await. Recheck both guards per file.
+  const isBusy = (id: string) => isDownloadActive(id) || processing.get(id);
+  for (const kind of downloadKinds) {
     if (!cleaned.size || !stillEnabled()) return new Set();
-    const dir = join(mediaDir, name);
+    const dir = mediaDirectory(mediaDir, kind);
     let files: string[];
     try {
       if (!lstatSync(dir).isDirectory()) throw new Error(`unsafe media directory: ${dir}`);
@@ -93,7 +96,7 @@ export async function removeShortFiles(
       const id = file.slice(0, dot);
       if (!cleaned.has(id)) continue;
       if (!stillEnabled()) return new Set();
-      if (isDownloadActive(id) || processing.get(id)) {
+      if (isBusy(id)) {
         cleaned.delete(id);
         continue;
       }

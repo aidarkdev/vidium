@@ -7,7 +7,7 @@ const HASH_PLACEHOLDER = `${'00'.repeat(16)}:${'00'.repeat(64)}`;
 
 export async function createHttpHarness(name, env = {}) {
   const temporaryDirectory = await mkdtemp(join(tmpdir(), `vidium-http-${name}-`));
-  const mediaDirectory = join(temporaryDirectory, 'media');
+  const mediaDirectory = join(temporaryDirectory, 'media root');
   const fakeBinDirectory = join(temporaryDirectory, 'bin');
   await mkdir(fakeBinDirectory, { recursive: true });
   await mkdir(join(mediaDirectory, 'videos'), { recursive: true });

@@ -168,6 +168,9 @@ test('default off, durable marks, pending-only cancellation and exact file clean
   const videoDir = join(dir, 'media', 'videos');
   const audioDir = join(dir, 'media', 'audio');
   const thumbDir = join(dir, 'media', 'thumbs');
+  const cinemaDir = join(dir, 'media', 'cinema');
+  await mkdir(cinemaDir, { recursive: true });
+  await writeFile(join(cinemaDir, `${shortId}.mp4`), 'film');
   for (const folder of [videoDir, audioDir, thumbDir]) await mkdir(folder, { recursive: true });
   await writeFile(join(videoDir, `${shortId}.mp4`), 'short');
   await writeFile(join(videoDir, `${regularId}.mp4`), 'regular');
@@ -213,6 +216,7 @@ test('default off, durable marks, pending-only cancellation and exact file clean
     );
   }
   assert.equal(await readFile(join(videoDir, `${regularId}.mp4`), 'utf8'), 'regular');
+  assert.equal(await readFile(join(cinemaDir, `${shortId}.mp4`), 'utf8'), 'film');
   assert.equal(
     db.prepare('SELECT video_status FROM videos WHERE uid = ?').get(uid).video_status,
     'none',

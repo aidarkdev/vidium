@@ -1,4 +1,5 @@
 import type { MediaStatus } from '../catalog/video-types.ts';
+import { mediaDirectory, mediaPath } from '../storage/paths.ts';
 import { refreshChapters, type ChapterDependencies } from './chapters.ts';
 import { checkMediaFile } from './output.ts';
 
@@ -10,10 +11,10 @@ export interface VideoDependencies extends ChapterDependencies {
 }
 
 export async function runVideoDownload(dependencies: VideoDependencies, youtubeId: string) {
-  const directory = `${dependencies.mediaDir}/videos`;
+  const directory = mediaDirectory(dependencies.mediaDir, 'video');
   dependencies.setVideoStatus(youtubeId, 'downloading');
   const duration = await dependencies.downloadVideo(youtubeId, directory);
-  checkMediaFile(`${directory}/${youtubeId}.mp4`);
+  checkMediaFile(mediaPath(dependencies.mediaDir, 'video', youtubeId));
   dependencies.setVideoStatus(youtubeId, 'ready');
   if (duration > 0) dependencies.setDurationIfZero(youtubeId, duration);
   await refreshChapters(dependencies, youtubeId);

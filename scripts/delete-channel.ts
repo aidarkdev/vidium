@@ -7,7 +7,7 @@
  */
 
 import { existsSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { downloadKinds, mediaPath } from '../src/storage/paths.ts';
 import { config } from '../src/config.ts';
 import { db } from '../src/lib/db.ts';
 import { MANUAL_CHANNEL_ID } from '../src/catalog/manual-channel.ts';
@@ -29,8 +29,8 @@ if (channelIds.length === 0) {
 function removeMediaFiles(youtubeIds: string[]): number {
   let removed = 0;
   for (const id of youtubeIds) {
-    for (const rel of [`videos/${id}.mp4`, `audio/${id}.m4a`, `thumbs/${id}.jpg`]) {
-      const path = join(config.MEDIA_DIR, rel);
+    for (const kind of downloadKinds) {
+      const path = mediaPath(config.MEDIA_DIR, kind, id);
       if (!existsSync(path)) continue;
       unlinkSync(path);
       removed++;
