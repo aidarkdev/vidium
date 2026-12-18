@@ -174,15 +174,30 @@ export function createExecutor(slot: Slot, dbPath: string, source: string) {
 }
 
 /** FIFO among runnable calls. A second call on a busy ID consumes no capacity. */
-export function createRegistry(dbPath: string, source: string) {
+export function createRegistry(dbPath: string, source: string, proxy = false) {
   type Run = (cookies?: string) => Promise<string>;
   const executors = new Map<Slot, ReturnType<typeof createExecutor>>();
   const running = new Set<Slot>();
   const waiting: { slot: Slot; start: () => void }[] = [];
   let limit = 2;
+  let retryAt = 0;
+  let delay = 5000;
+  let probing = false;
+  let draining = false;
+  let wake: unknown;
+
+  function canStart() {
+    return draining || (!probing && Date.now() >= retryAt);
+  }
 
   function dispatch() {
-    while (running.size < limit) {
+    clearTimeout(wake);
+    if (!draining && waiting.length && retryAt > Date.now()) {
+      // A queued step must also progress without a worker poll (single-job run).
+      wake = setTimeout(dispatch, retryAt - Date.now());
+      return;
+    }
+    while (running.size < limit && canStart()) {
       const index = waiting.findIndex(({ slot }) => !running.has(slot));
       if (index < 0) return;
       const [next] = waiting.splice(index, 1);
@@ -200,13 +215,33 @@ export function createRegistry(dbPath: string, source: string) {
     return new Promise<string>((resolve, reject) => {
       waiting.push({
         slot,
-        start() {
-          executor(run)
-            .then(resolve, reject)
-            .finally(() => {
-              running.delete(slot);
-              dispatch();
-            });
+        async start() {
+          const probe = retryAt > 0 && !draining;
+          if (probe) probing = true;
+          let tunnelFailed = false;
+          try {
+            resolve(await executor(run));
+          } catch (error) {
+            tunnelFailed =
+              proxy &&
+              error instanceof Error &&
+              error.message.endsWith(': proxy_connection_failed');
+            if (tunnelFailed && (!retryAt || probe)) {
+              retryAt = Date.now() + delay;
+              delay = Math.min(60000, delay * 2);
+            }
+            reject(error);
+          } finally {
+            if (probe) {
+              probing = false;
+              if (!tunnelFailed) {
+                retryAt = 0;
+                delay = 5000;
+              }
+            }
+            running.delete(slot);
+            dispatch();
+          }
         },
       });
       dispatch();
@@ -214,6 +249,12 @@ export function createRegistry(dbPath: string, source: string) {
   }
   return {
     execute,
+    canStart: () => canStart() && (!retryAt || running.size < limit),
+    drain() {
+      // The worker stops polling on shutdown. Finish already claimed steps.
+      draining = true;
+      dispatch();
+    },
     setLimit(value: number) {
       limit = value;
       dispatch();

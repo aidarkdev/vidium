@@ -48,8 +48,10 @@ export interface CrawlResult {
 // ── Internal ──────────────────────────────────────────────────────────────────
 
 const source = process.env.YTDLP_COOKIES ?? '';
-const registry = createRegistry(config.DB_PATH, source);
+const registry = createRegistry(config.DB_PATH, source, !!config.YTDLP_PROXY);
 export const setYtdlpLimit = registry.setLimit;
+export const canStartYtdlp = registry.canStart;
+export const drainYtdlp = registry.drain;
 
 function baseArgs(cookies?: string): string[] {
   const args: string[] = ['--ignore-config', '--js-runtimes', `node:${process.execPath}`];

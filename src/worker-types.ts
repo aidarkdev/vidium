@@ -3,6 +3,9 @@ import type { Job, BackgroundJobType, MetadataResult } from './queue/types.ts';
 import type { DownloadDependencies } from './downloader/processor.ts';
 import type { insertVideos } from './lib/video-mutations.ts';
 import type { VideoEntry } from './lib/video-queries.ts';
+import type { MediaSlot } from './infrastructure/ytdlp-executor.ts';
+
+export type WorkerLimits = { media_slots: number; thumbnail_slots: number; ytdlp_limit: number };
 
 export type JobGroup = 'catalog' | 'media' | 'thumbnail';
 
@@ -17,6 +20,13 @@ export type RssChannel = ChannelDownloadSettings & {
 };
 
 export interface WorkerRuntimeDependencies extends DownloadDependencies {
+  readLimits(): WorkerLimits;
+  setYtdlpLimit(limit: number): void;
+  canStartYtdlp(): boolean;
+  drainYtdlp(): void;
+  downloadVideo(id: string, dir: string, slot?: MediaSlot): Promise<number>;
+  downloadAudio(id: string, dir: string, slot?: MediaSlot): Promise<number>;
+  fetchChapters(id: string, slot?: MediaSlot): ReturnType<DownloadDependencies['fetchChapters']>;
   crawlInitial: number;
   enqueue(type: BackgroundJobType, payload: Record<string, unknown>): void;
   fetchMeta(youtubeId: string): Promise<VideoEntry>;

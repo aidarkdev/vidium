@@ -1,7 +1,9 @@
 import { runMetadata } from '../catalog/add-video.ts';
 import { runChannelCrawl } from '../catalog/crawler.ts';
 import { processDownload } from '../downloader/processor.ts';
-import type { JobGroup, WorkerRuntimeDependencies } from '../worker-types.ts';
+import { mediaSlots } from '../infrastructure/ytdlp-executor.ts';
+import type { Job } from './types.ts';
+import type { JobGroup, WorkerRuntimeDependencies, WorkerLimits } from '../worker-types.ts';
 
 function parseJobPayload(payload: string) {
   try {
@@ -19,7 +21,12 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
     media: dependencies.createTake('media'),
     thumbnail: dependencies.createTake('thumbnail'),
   };
-  const active = new Map<JobGroup, Promise<boolean>>();
+  const active = {
+    catalog: new Map<number, Promise<boolean>>(),
+    media: new Map<number, Promise<boolean>>(),
+    thumbnail: new Map<number, Promise<boolean>>(),
+  };
+  let limits: WorkerLimits | undefined;
   // Media and thumbnail jobs can protect the same ID independently.
   const activeDownloads = new Map<number, string>();
 
@@ -30,11 +37,7 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
     return false;
   }
 
-  async function processNext(group: JobGroup): Promise<boolean> {
-    if (stopping()) return false;
-    const job = consumers[group]();
-    if (!job) return false;
-
+  async function processJob(job: Job, index: number): Promise<boolean> {
     try {
       const data = parseJobPayload(job.payload);
       if (job.type === 'fetch_metadata') {
@@ -47,7 +50,16 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
         if ('resource' in job && data?.youtubeId !== job.resource)
           throw new Error('invalid video ID');
         activeDownloads.set(job.id, data?.youtubeId);
-        await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
+        const slot = mediaSlots[index];
+        await processDownload(
+          {
+            ...dependencies,
+            downloadVideo: (id, dir) => dependencies.downloadVideo(id, dir, slot),
+            downloadAudio: (id, dir) => dependencies.downloadAudio(id, dir, slot),
+            fetchChapters: (id) => dependencies.fetchChapters(id, slot),
+          },
+          { type: job.type, youtubeId: data?.youtubeId },
+        );
       }
       dependencies.complete(job.id);
     } catch (err) {
@@ -65,32 +77,54 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
     return true;
   }
 
-  async function drain(group: JobGroup, once: boolean): Promise<boolean> {
-    let processed = false;
-    while (await processNext(group)) {
-      processed = true;
-      if (once || stopping()) break;
+  function fill(group: JobGroup, once = false): Promise<boolean> | undefined {
+    if (stopping() || !limits) return;
+    const pool = active[group];
+    const capacity = group === 'catalog' ? 1 : limits[`${group}_slots`];
+    while (pool.size < capacity) {
+      if (group !== 'thumbnail' && !dependencies.canStartYtdlp()) break;
+      const job = consumers[group]();
+      if (!job) break;
+      let index = 0;
+      while (pool.has(index)) index++;
+      const work = processJob(job, index).finally(() => pool.delete(index));
+      pool.set(index, work);
+      if (once) return work;
+      work
+        .then(() => {
+          fill(group);
+        })
+        .catch(dependencies.fatal);
     }
-    return processed;
   }
 
-  function startGroup(group: JobGroup, once: boolean): Promise<boolean> {
-    if (stopping() || active.has(group)) return Promise.resolve(false);
-    const work = drain(group, once).finally(() => active.delete(group));
-    active.set(group, work);
-    return work;
+  function refreshLimits() {
+    try {
+      limits = dependencies.readLimits();
+    } catch {
+      dependencies.error('worker settings unavailable');
+    }
+    // Also wakes calls queued during a tunnel outage.
+    if (limits) dependencies.setYtdlpLimit(limits.ytdlp_limit);
   }
 
   function startJobDrains(): void {
-    for (const group of groups) {
-      startGroup(group, false).catch((err) => dependencies.fatal(err));
+    if (stopping()) return;
+    refreshLimits();
+    try {
+      for (const group of groups) fill(group);
+    } catch (error) {
+      dependencies.fatal(error);
     }
   }
 
   return {
     startJobDrains,
     isDownloadActive,
-    runNextJob: (group: JobGroup) => startGroup(group, true),
-    activeJobs: () => active.values(),
+    async runNextJob(group: JobGroup) {
+      if (!limits && !stopping()) refreshLimits();
+      return fill(group, true) ?? false;
+    },
+    activeJobs: () => groups.flatMap((group) => [...active[group].values()]),
   };
 }

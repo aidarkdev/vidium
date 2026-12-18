@@ -77,6 +77,8 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   assert.equal(await downloadVideo('abcdefghijk', dir), 42);
   assert.equal(await downloadAudio('abcdefghijk', dir), 42);
   assert.deepEqual(await fetchChapters('abcdefghijk'), [{ title: 'Intro', start: 0, end: 5 }]);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   for (const [diagnostic, category] of [
     ['ProxyError: Connection refused', 'proxy_connection_failed'],
     ['The provided YouTube account cookies are no longer valid', 'cookies_expired_or_invalid'],
@@ -92,6 +94,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
     await assert.rejects(fetchMeta('abcdefghijk'), {
       message: `yt-dlp exited with code 3: ${category}`,
     });
+    now += 5000;
   }
   await assert.rejects(fetchMeta('abcdefghijl'), { message: 'yt-dlp returned invalid JSON' });
   const warn = t.mock.method(console, 'warn', () => {});

@@ -22,6 +22,9 @@ import {
   crawlChannel,
   fetchChapters,
   fetchMeta,
+  setYtdlpLimit,
+  canStartYtdlp,
+  drainYtdlp,
 } from './infrastructure/ytdlp.ts';
 import { fetchFeed, fetchShortsFeed } from './infrastructure/rss.ts';
 import {
@@ -62,6 +65,10 @@ const DISK_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const SESSION_PURGE_INTERVAL_MS = 60 * 60 * 1000;
 
 const productionDependencies: WorkerRuntimeDependencies = {
+  readLimits: () => ({ media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 }),
+  setYtdlpLimit,
+  canStartYtdlp,
+  drainYtdlp,
   mediaDir: config.MEDIA_DIR,
   crawlInitial: config.CRAWL_INITIAL,
   enqueue,
@@ -190,6 +197,7 @@ export function createWorkerRuntime(
     if (stopPromise) return stopPromise;
     stopping = true;
     for (const intervalId of intervalIds) dependencies.clearInterval(intervalId);
+    dependencies.drainYtdlp();
     dependencies.log(`${signal} received; waiting for active work to finish`);
 
     stopPromise = Promise.allSettled([
