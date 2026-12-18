@@ -9,6 +9,7 @@ function rows(items, render, empty, colspan) {
 const ADMIN_CONTENTS_ID = 'admin-contents';
 
 const ADMIN_SECTIONS = [
+  ['worker', 'admin-worker'],
   ['channels', 'admin-channels'],
   ['jobs', 'admin-jobs'],
   ['users', 'admin-users'],
@@ -444,6 +445,36 @@ export function renderPlayStats(state) {
   return rows(state.playStats, playStatsRow, state.empty, 5);
 }
 
+export function workerSummary({ workerLabels: l, workerStatus: { limits, processing } }) {
+  const slots = (n) => (n === 0 ? `0 (${l.paused})` : n);
+  return `${l.saved}: ${l.media} ${slots(limits.media_slots)} · ${l.thumbnail} ${slots(limits.thumbnail_slots)} · yt-dlp ${limits.ytdlp_limit}
+${l.processing}: ${l.catalog} ${processing.catalog} · ${l.media} ${processing.media} · ${l.thumbnail} ${processing.thumbnail}`;
+}
+
+function workerControls(state) {
+  const labels = state.workerLabels;
+  function field(key, label, min) {
+    const options = [min, min + 1, min + 2, min + 3].map(
+      (n) =>
+        `<option value="${n}" ${state.workerStatus.limits[key] === n ? 'selected' : ''}>${n || `0 (${htmlEscape(labels.paused)})`}</option>`,
+    );
+    return `<label>${htmlEscape(label)} <select data-ref="${key}">${options.join('')}</select></label>`;
+  }
+  return `<section id="admin-worker" class="admin-section">
+    <h2>${htmlEscape(state.sections.worker)} <a class="admin-back-link" href="#admin-contents">${htmlEscape(state.contentsLink)}</a></h2>
+    <p>${htmlEscape(labels.hint)}</p>
+    <fieldset class="admin-system-status-line admin-worker-fields" data-ref="workerFields">
+      ${field('media_slots', labels.media, 0)}
+      ${field('thumbnail_slots', labels.thumbnail, 0)}
+      ${field('ytdlp_limit', 'yt-dlp', 1)}
+      <button type="button" data-action="worker-save">${htmlEscape(state.actions.save)}</button>
+      <button type="button" data-action="worker-reset">${htmlEscape(labels.reset)}</button>
+      <button type="button" data-action="worker-refresh">${htmlEscape(labels.refresh)}</button>
+    </fieldset>
+    <p class="admin-worker-summary" data-ref="workerSummary" aria-live="polite">${htmlEscape(workerSummary(state))}</p>
+  </section>`;
+}
+
 export default function template(state) {
   return `<section class="admin-page">
     <div class="topbar">
@@ -452,6 +483,7 @@ export default function template(state) {
     ${contentsLinks(state)}
     ${renderProxyStatus(state)}
     ${renderDiskStatus(state)}
+    ${workerControls(state)}
     <section class="admin-section">
       <label>
         <input type="checkbox" data-ref="shortsCleaner" data-action="admin-shorts-cleaner"

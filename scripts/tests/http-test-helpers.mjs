@@ -105,6 +105,7 @@ printf '%s\n' '{"id":"goodmeta001","title":"Fake metadata title","upload_date":"
       DELETE FROM jobs;
       DELETE FROM videos;
       UPDATE shorts_cleaner SET enabled = 0 WHERE id = 1;
+      DELETE FROM worker_limits;
       DELETE FROM channel_tags;
       DELETE FROM tags;
       DELETE FROM users;

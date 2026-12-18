@@ -1,4 +1,4 @@
-import { lstatSync } from 'node:fs';
+import { lstatSync, unlinkSync } from 'node:fs';
 import { isValidVideoId } from '../lib/validation.ts';
 import { refreshChapters } from './chapters.ts';
 import { runAudioDownload, type AudioDependencies } from './audio.ts';
@@ -24,10 +24,15 @@ export async function processDownload(
   // A forced stop can interrupt chapter lookup after publication, including audio remux.
   if (type === 'download_video' || type === 'download_audio') {
     const video = type === 'download_video';
-    if (dependencies.isMediaReady(youtubeId, video ? 'video' : 'audio')) {
-      const path = video ? `videos/${youtubeId}.mp4` : `audio/${youtubeId}.m4a`;
-      const file = lstatSync(`${dependencies.mediaDir}/${path}`, { throwIfNoEntry: false });
-      if (file?.isFile() && file.size > 0) return refreshChapters(dependencies, youtubeId);
+    const path = video ? `videos/${youtubeId}.mp4` : `audio/${youtubeId}.m4a`;
+    const destination = `${dependencies.mediaDir}/${path}`;
+    const file = lstatSync(destination, { throwIfNoEntry: false });
+    if (file?.isFile()) {
+      // yt-dlp may skip an existing destination, even if it is empty.
+      if (file.size === 0) unlinkSync(destination);
+      else if (dependencies.isMediaReady(youtubeId, video ? 'video' : 'audio')) {
+        return refreshChapters(dependencies, youtubeId);
+      }
     }
   }
   switch (type) {

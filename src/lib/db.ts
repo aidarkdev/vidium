@@ -132,6 +132,13 @@ db.exec(`
     enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1))
   );
   INSERT OR IGNORE INTO shorts_cleaner (id, enabled) VALUES (1, 0);
+
+  CREATE TABLE IF NOT EXISTS worker_limits (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    media_slots INTEGER NOT NULL CHECK(media_slots BETWEEN 0 AND 3),
+    thumbnail_slots INTEGER NOT NULL CHECK(thumbnail_slots BETWEEN 0 AND 3),
+    ytdlp_limit INTEGER NOT NULL CHECK(ytdlp_limit BETWEEN 1 AND 4)
+  ) STRICT;
 `);
 
 // Import the legacy append-only events exactly once. The old table is retained

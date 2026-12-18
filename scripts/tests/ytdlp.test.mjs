@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { processDownload } from '../../src/downloader/processor.ts';
-import { createExecutor } from '../../src/infrastructure/ytdlp-executor.ts';
+import { createExecutor, createRegistry } from '../../src/infrastructure/ytdlp-executor.ts';
 import { runProcess } from '../../src/infrastructure/process.ts';
 
 function jar(value) {
@@ -47,6 +47,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
       check('--playlist-items', '2:15');
       if (!args.includes('--dump-single-json') || !args.includes('--ignore-errors')) process.exit(9);
       if (args.at(-1).includes('@large')) process.stdout.write(' '.repeat(32 * 1024 ** 2));
+      if (args.at(-1).includes('@offline')) console.error('ProxyError: ' + process.env.YTDLP_PROXY);
       console.log(JSON.stringify({channel_id:'channel',entries:[
         null, {id:'abcdefghijk',title:'Title',upload_date:'20260401',duration:45},
         {id:'abcdefghijl',webpage_url:'https://www.youtube.com/shorts/abcdefghijl'}
@@ -67,9 +68,8 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   `,
     { mode: 0o755 },
   );
-  const { crawlChannel, downloadVideo, downloadAudio, fetchChapters, fetchMeta } = await import(
-    '../../src/infrastructure/ytdlp.ts'
-  );
+  const { crawlChannel, downloadVideo, downloadAudio, fetchChapters, fetchMeta, canStartYtdlp } =
+    await import('../../src/infrastructure/ytdlp.ts');
   assert.deepEqual(await crawlChannel('https://www.youtube.com/@example', 2, 15), {
     channelYoutubeId: 'channel',
     entries: [{ youtubeId: 'abcdefghijk', title: 'Title', date: '2026-04-01', duration: 45 }],
@@ -77,6 +77,8 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   assert.equal(await downloadVideo('abcdefghijk', dir), 42);
   assert.equal(await downloadAudio('abcdefghijk', dir), 42);
   assert.deepEqual(await fetchChapters('abcdefghijk'), [{ title: 'Intro', start: 0, end: 5 }]);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   for (const [diagnostic, category] of [
     ['ProxyError: Connection refused', 'proxy_connection_failed'],
     ['The provided YouTube account cookies are no longer valid', 'cookies_expired_or_invalid'],
@@ -92,6 +94,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
     await assert.rejects(fetchMeta('abcdefghijk'), {
       message: `yt-dlp exited with code 3: ${category}`,
     });
+    now += 5000;
   }
   await assert.rejects(fetchMeta('abcdefghijl'), { message: 'yt-dlp returned invalid JSON' });
   const warn = t.mock.method(console, 'warn', () => {});
@@ -100,6 +103,16 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   const [message] = warn.mock.calls[0].arguments;
   assert.match(message, /^yt-dlp large stdout: 33554\d{3} bytes \(limit 268435456\)$/);
 
+  assert.equal(canStartYtdlp(), true);
+  for (const delay of [5000, 10000]) {
+    const partial = await crawlChannel('https://www.youtube.com/@offline', 2, 15);
+    assert.equal(partial.entries[0].youtubeId, 'abcdefghijk');
+    assert.equal(canStartYtdlp(), false);
+    now += delay - 1;
+    assert.equal(canStartYtdlp(), false);
+    now++;
+    assert.equal(canStartYtdlp(), true);
+  }
   const statuses = [];
   const path = process.env.PATH;
   try {
@@ -120,6 +133,44 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   } finally {
     process.env.PATH = path;
   }
+  // ENOENT cannot establish that the tunnel recovered. Retain the 10s delay.
+  now += 9999;
+  assert.equal(canStartYtdlp(), false);
+  now++;
+  assert.equal(await downloadVideo('abcdefghijk', dir), 42);
+  assert.equal(canStartYtdlp(), true);
+});
+
+test('cookie preparation failure keeps the probe cooldown until a real check', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-probe-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = join(dir, 'seed');
+  await writeFile(seed, jar('initial'));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const registry = createRegistry(join(dir, 'db'), seed, true);
+  const offline = () =>
+    registry.execute('catalog', async () => {
+      throw new Error('yt-dlp exited with code 1: proxy_connection_failed');
+    });
+  await assert.rejects(offline(), /proxy_connection_failed/);
+  now += 5000;
+  await unlink(seed);
+  await unlink(join(dir, 'ytdlp-cookies', 'catalog.txt'));
+  await assert.rejects(
+    registry.execute('catalog', () => assert.fail('must not spawn')),
+    /cookies unavailable/,
+  );
+  await writeFile(seed, jar('restored'));
+  now += 4999;
+  assert.equal(registry.canStart(), false);
+  now++;
+  await assert.rejects(offline(), /proxy_connection_failed/);
+  now += 9999;
+  assert.equal(registry.canStart(), false);
+  now++;
+  assert.equal(await registry.execute('media-1', async () => 'ok'), 'ok');
+  assert.equal(registry.canStart(), true);
 });
 
 test('executors serialize per slot, persist separate updates and rotate from a read-only seed', async (t) => {
@@ -258,4 +309,131 @@ test('disabled cookies require no state directory', async (t) => {
   const execute = createExecutor('catalog', join(dir, 'db'), '');
   await execute(async (path) => assert.equal(path, undefined));
   assert.deepEqual(await readdir(dir), []);
+});
+
+test('worker registry bounds live children, bypasses busy IDs and drains FIFO at limit one', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-registry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = join(dir, 'seed');
+  await writeFile(seed, jar('seed'));
+  const registry = createRegistry(join(dir, 'db'), seed);
+  const starts = [];
+  const binary = join(dir, 'yt-dlp');
+  await writeFile(
+    binary,
+    `#!${process.execPath}
+    const fs = require('node:fs');
+    const dir = require('node:path').dirname(process.argv[1]);
+    const token = dir+'/'+process.pid+'.live';
+    fs.writeFileSync(token,process.argv[2]);
+    const timer = setInterval(()=>{
+      if(!fs.existsSync(dir+'/go')) return;
+      fs.unlinkSync(token);
+      clearInterval(timer);
+      console.log(process.argv[2]);
+    },10);`,
+    { mode: 0o700 },
+  );
+  const start = (slot) =>
+    registry.execute(slot, (path) => {
+      starts.push(slot);
+      return runProcess(binary, [path], { timeoutMs: 5000, maxStdoutBytes: 1024 });
+    });
+  const calls = ['media-1', 'media-1', 'catalog', 'media-2', 'media-3'].map(start);
+  const end = Date.now() + 3000;
+  while ((await readdir(dir)).filter((name) => name.endsWith('.live')).length !== 2) {
+    assert.ok(Date.now() < end);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(starts, ['media-1', 'catalog']);
+  registry.setLimit(1);
+  await writeFile(join(dir, 'go'), '');
+  const paths = await Promise.all(calls);
+  assert.deepEqual(starts, ['media-1', 'catalog', 'media-1', 'media-2', 'media-3']);
+  assert.equal(new Set(paths).size, 4);
+  await assert.rejects(
+    registry.execute('catalog', () =>
+      runProcess(join(dir, 'absent'), [], { timeoutMs: 500, maxStdoutBytes: 10 }),
+    ),
+    /ENOENT/,
+  );
+  await assert.rejects(
+    registry.execute('media-1', () =>
+      runProcess(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+        timeoutMs: 100,
+        maxStdoutBytes: 10,
+      }),
+    ),
+    /timed out/,
+  );
+  assert.equal(await start('catalog'), paths[2]);
+});
+
+test('one permit serves both groups and recovers from a bounded tunnel outage', async (t) => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const registry = createRegistry('', '', true);
+  registry.setLimit(1);
+  for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) {
+    await assert.rejects(
+      registry.execute('catalog', async () => {
+        throw new Error('yt-dlp exited with code 1: proxy_connection_failed');
+      }),
+      /proxy_connection_failed/,
+    );
+    now += delay - 1;
+    assert.equal(registry.canStart(), false);
+    now++;
+    assert.equal(registry.canStart(), true);
+  }
+  const gate = Promise.withResolvers();
+  const probe = registry.execute('media-1', () => gate.promise);
+  assert.equal(registry.canStart(), false);
+  const starts = [];
+  async function group(slot) {
+    for (let i = 0; i < 3; i++) {
+      await registry.execute(slot, async () => starts.push(slot));
+    }
+  }
+  const catalog = group('catalog');
+  const media = group('media-2');
+  gate.resolve('ok');
+  await Promise.all([probe, catalog, media]);
+  assert.deepEqual(starts, ['catalog', 'media-2', 'catalog', 'media-2', 'catalog', 'media-2']);
+  await assert.rejects(
+    registry.execute('media-1', async () => {
+      throw new Error('yt-dlp exited with code 1: video_unavailable');
+    }),
+    /video_unavailable/,
+  );
+  assert.equal(registry.canStart(), true);
+});
+
+test('simultaneous initialization skips all busy donors and finds a dormant media-3 after restart', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-donors-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = join(dir, 'seed');
+  const db = join(dir, 'db');
+  await writeFile(seed, jar('seed'));
+  const registry = createRegistry(db, seed);
+  registry.setLimit(4);
+  await registry.execute('media-3', (path) => writeFile(path, jar('fresh')));
+  await unlink(seed);
+  const restarted = createRegistry(db, seed);
+  restarted.setLimit(4);
+  const read = (path) => readFile(path, 'utf8');
+  const slots = ['catalog', 'media-1', 'media-2'];
+  assert.deepEqual(
+    await Promise.all(slots.map((slot) => restarted.execute(slot, read))),
+    slots.map(() => jar('fresh')),
+  );
+  await unlink(join(dir, 'ytdlp-cookies', 'media-2.txt'));
+  const gate = Promise.withResolvers();
+  const busy = ['catalog', 'media-1', 'media-3'].map((slot) =>
+    restarted.execute(slot, () => gate.promise),
+  );
+  await assert.rejects(restarted.execute('media-2', read), /cookies unavailable/);
+  gate.resolve();
+  await Promise.all(busy);
+  assert.equal(await restarted.execute('media-2', read), jar('fresh'));
 });

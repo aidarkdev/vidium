@@ -90,6 +90,10 @@ function createFakeDependencies(overrides = {}) {
   };
 
   const dependencies = {
+    readLimits: () => ({ media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 }),
+    canStartYtdlp: () => true,
+    setYtdlpLimit() {},
+    drainYtdlp() {},
     mediaDir: temporaryDirectory,
     crawlInitial: 9,
     enqueue(type, payload) {
@@ -829,6 +833,117 @@ test('disk pressure protects running and resumable files and evicts orphaned wor
   await checkDisk((file) => deleted.push(file));
   assert.deepEqual(deleted, [{ youtubeId: 'active00001', type: 'audio' }]);
   assert.deepEqual(await readdir(audio), []);
+});
+
+test('resize 1 → 3 → 0 → 2 retains remux and chapter ownership and last good settings', async () => {
+  let limits;
+  const remux = deferred();
+  const chapters = deferred();
+  const starts = [];
+  const chapterSlots = [];
+  const next = deferred();
+  const fake = createFakeDependencies({
+    readLimits() {
+      if (!limits) throw new Error('unavailable');
+      return limits;
+    },
+    async downloadAudio(id, dir, slot) {
+      starts.push([id, slot]);
+      fs.writeFileSync(join(dir, `${id}.m4a`), 'audio');
+      return 1;
+    },
+    async remuxAudio(path) {
+      if (path.endsWith('resize00001.m4a')) await remux.promise;
+    },
+    async fetchChapters(id, slot) {
+      chapterSlots.push([id, slot]);
+      if (id === 'resize00002') await chapters.promise;
+      if (id === 'resize00004') await next.promise;
+      return [];
+    },
+  });
+  for (let i = 1; i <= 5; i++)
+    fake.queue.push(job(i, 'download_audio', { youtubeId: `resize0000${i}` }));
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  const tick = fake.intervals[0].handler;
+  const resize = (media_slots) => {
+    limits = { media_slots, thumbnail_slots: 1, ytdlp_limit: 4 };
+    tick();
+  };
+  assert.equal(fake.calls.take, 0);
+  resize(1);
+  assert.equal(starts.length, 1);
+  resize(3);
+  tick();
+  assert.deepEqual(
+    starts.map((pair) => pair[1]),
+    ['media-1', 'media-2', 'media-3'],
+  );
+  resize(0);
+  limits = undefined;
+  tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(fake.calls.complete, [3]);
+  assert.equal(starts.length, 3);
+  resize(2);
+  assert.equal(starts.length, 3);
+  remux.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(starts[3], ['resize00004', 'media-1']);
+  const stop = runtime.stop('SIGINT');
+  chapters.resolve();
+  next.resolve();
+  await stop;
+  assert.deepEqual(chapterSlots.sort(), starts);
+  assert.equal(fake.queue.length, 1);
+});
+
+test('proxy cooldown gates SQLite claims and queued calls, one probe doubles delay, thumbnails continue', async (t) => {
+  const { createRegistry } = await import('../../src/infrastructure/ytdlp-executor.ts');
+  const registry = createRegistry('', '', true);
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const starts = [];
+  const fake = createFakeDependencies({
+    ...queue,
+    readLimits: () => ({ media_slots: 3, thumbnail_slots: 2, ytdlp_limit: 1 }),
+    canStartYtdlp: registry.canStart,
+    setYtdlpLimit: registry.setLimit,
+    drainYtdlp: registry.drain,
+    downloadVideo(id, _dir, slot) {
+      return registry.execute(slot, async () => {
+        starts.push(id);
+        throw new Error('yt-dlp exited with code 1: proxy_connection_failed');
+      });
+    },
+  });
+  db.exec('DELETE FROM jobs');
+  t.after(() => db.exec('DELETE FROM jobs'));
+  for (let i = 1; i <= 9; i++) queue.enqueue('download_video', { youtubeId: `tunnel0000${i}` });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  const tick = fake.intervals[0].handler;
+  await new Promise((resolve) => setImmediate(resolve));
+  queue.enqueue('crawl_channel', { channelId: 1, url: 'later' });
+  queue.enqueue('download_thumbnail', { youtubeId: 'tunnel00001' });
+  tick();
+  assert.equal(fake.calls.fetch.length, 1);
+  assert.equal(starts.length, 1);
+  now += 5000;
+  tick();
+  tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(starts.length, 2);
+  now += 9999;
+  tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(starts.length, 2);
+  assert.equal(fake.calls.crawlChannel.length, 0);
+  assert.equal(queue.getRecentJobs().filter((j) => j.attempts === 0).length, 7);
+  await runtime.stop('SIGTERM');
+  assert.equal(starts.length, 3);
+  assert.equal(queue.getRecentJobs()[0].status, 'done');
 });
 
 test('three SQLite consumers advance independently, claim once and drain on stop', async (t) => {

@@ -11,6 +11,8 @@ export {
   handleSetChannelGuestVisible,
   handleSetChannelRssEnabled,
   handleSetShortsCleaner,
+  handleWorkerLimits,
+  handleSetWorkerLimits,
   handleReorderChannel,
   handleReorderTag,
   handleDeleteTag,

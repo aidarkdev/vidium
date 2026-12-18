@@ -111,6 +111,7 @@ interface RunOptions extends ProcessOptions {
   timeoutMs: number;
   maxStdoutBytes: number;
   tolerant?: boolean;
+  onPartial?: (classification: string) => void;
   classifyStderr?: (tail: string) => string;
   warnStdoutBytes?: number;
 }
@@ -151,9 +152,14 @@ export async function runProcess(
     const bytes = Buffer.concat(chunks);
     chunks.length = 0;
     const output = bytes.toString('utf8').trim();
-    if (code !== 0 && !(options.tolerant && output)) {
+    if (code !== 0) {
       const diagnostic = tail.toString('utf8').trim();
-      const detail = options.classifyStderr ? options.classifyStderr(diagnostic) : diagnostic;
+      const classification = options.classifyStderr?.(diagnostic);
+      if (options.tolerant && output) {
+        if (classification) options.onPartial?.(classification);
+        return output;
+      }
+      const detail = classification ?? diagnostic;
       throw new Error(`${binary} exited with code ${code}${detail ? `: ${detail}` : ''}`);
     }
     return output;

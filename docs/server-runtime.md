@@ -175,6 +175,7 @@ Admin-only routes:
 - `POST /api/admin/job/delete`
 - `POST /api/admin/video/status/reset`
 - `POST /api/admin/user/role`
+- `GET`, `POST /api/admin/worker-limits`
 
 Guest-visible routes:
 
@@ -230,12 +231,31 @@ One `vidium-worker` runs three independent consumers of the same SQLite queue:
 | Consumer | Job types | Limit |
 | --- | --- | --- |
 | Catalog | `crawl_channel`, `fetch_metadata` | One job, `catalog` executor |
-| Media | `download_video`, `download_audio` | One job including remux and chapters, `media-1` executor |
-| Thumbnail | `download_thumbnail` | One HTTP fetch, no yt-dlp |
+| Media | `download_video`, `download_audio` | `media_slots` (0–3, default 1), including remux and chapters |
+| Thumbnail | `download_thumbnail` | `thumbnail_slots` (0–3, default 1), HTTP fetch only |
 
-One two-second timer wakes idle consumers. Each claims one matching row atomically
-using `UPDATE ... RETURNING`, finishes it, then immediately checks its own queue
-again. A busy consumer skips timer ticks without delaying either of the others.
+`GET /api/admin/worker-limits` returns an uncached snapshot, for example
+`{"ok":true,"limits":{"media_slots":1,"thumbnail_slots":1,"ytdlp_limit":2},"processing":{"catalog":1,"media":1,"thumbnail":0}}`.
+`processing` counts jobs, including those waiting for a permit or finishing other steps.
+It is not a process count. Use **Refresh status** on `/admin` to reload saved values
+and counts. POST the complete `limits` object directly (no wrapper) to the same URL;
+the response has the same shape. Both require an admin session (401 guest, 403 user);
+POST requires same-origin CSRF validation (403). Only the three integer fields are
+accepted (400 otherwise). SQLite saves them in a single UPSERT of `worker_limits`
+row 1. `ytdlp_limit` is 1–4, default 2. No environment overrides.
+
+Before claims at startup and every two seconds the worker reads the limits. An
+absent row means 1/1/2. Read errors retain the last valid snapshot, including
+zeroes; without one no group claims jobs. Zero pauses only new claims in that
+group. Requests still queue. Lowering limits lets existing jobs finish. Raising
+them fills available slots at the next successful poll.
+
+Each free slot claims one eligible row atomically using `UPDATE ... RETURNING`.
+Completion immediately checks the group again. Empty or blocked queues wait for
+a completion or the next poll. Media claims skip IDs already processing audio or
+video, protecting both final files, `.part`, fragments, `.ytdl`, `.remux` and chapter
+updates. Thumbnails have a separate per-ID namespace. Blocked jobs retain their
+attempts and priority. Each group's slots share one priority counter.
 No transaction on the application database spans network requests or subprocesses.
 `src/queue/consumer.ts` owns group scheduling, job dispatch and the shared
 registry of active media and thumbnail jobs used by both cleaners.
@@ -252,17 +272,30 @@ file setting. The HTTP process does not import the process or yt-dlp adapters.
 
 ### yt-dlp executors
 
-The single worker owns two independent executors. `catalog` runs channel crawls
-and `fetchMeta`; `media-1` runs video, audio and chapter requests. Each serializes
-calls until subprocess cleanup completes, including timeout and error paths.
+The worker creates executors on demand. `catalog` runs channel crawls and
+`fetchMeta`; `media-1` through `media-3` run video, audio and chapter requests.
+Chapters use the same executor as the download. Each serializes calls until
+subprocess cleanup completes, including timeout and error paths. A shared FIFO
+admits the oldest runnable call up to `ytdlp_limit`; a busy executor cannot
+reserve a permit for its next call.
 This is an in-process guarantee: run only one worker. RSS, thumbnails and FFmpeg
 do not acquire an executor.
+
+With a configured proxy, explicit `proxy_connection_failed` diagnostics pause new
+catalog and media claims and queued yt-dlp calls for 5 seconds. One call probes
+after the pause. A partial crawl can still publish entries while reporting a
+proxy failure. Repeated tunnel failures double the delay up to 60 seconds.
+An inconclusive probe (e.g. unavailable cookies or a missing executable) repeats
+the current delay. Success or a remote rejection resets it. Generic network and individual video
+errors do not open the circuit. Normal three-attempt job retry rules still apply;
+chapters remain best effort. RSS and thumbnails continue. Shutdown releases the
+cooldown for already claimed steps while retaining the process limit.
 
 yt-dlp runs with `--ignore-config` so local configuration cannot introduce a
 shared cookie jar. With empty `YTDLP_COOKIES` there is no cookie argument or
 cookie file access. Otherwise the configured path is a read-only seed. Each slot
 gets a stable writable `<slot>.txt` under `ytdlp-cookies/` next to the database.
-Each call prefers its own verified jar, then a snapshot of the idle peer's jar,
+Each call prefers its own verified jar, then a snapshot of a verified idle peer's jar,
 then the seed. Selection and atomic copying finish before yielding to another
 executor. A busy peer is excluded until child cleanup and fingerprinting finish.
 The worker checks the Netscape header and seven tab-separated fields of every
@@ -270,7 +303,7 @@ cookie, including `#HttpOnly_` entries. At least one cookie is required.
 This verifies structure, not whether the remote session is still valid.
 
 `seed.sha256` records the last valid seed generation. A new valid seed invalidates
-older copies, even if it disappears before the second slot runs. Each private
+older copies, even if it disappears before another slot runs. Each private
 `.txt.sha256` binds the jar to that generation at initialization and after a
 successful process run. Missing or malformed seeds do not invalidate working
 copies. Without a usable jar or seed the call fails with a fixed diagnostic
@@ -305,12 +338,16 @@ connection holds no application data and does not lock the application database.
 It stays open until all active work has settled. Process death releases the OS
 lock even after `SIGKILL`. The file remains in place; its existence does not
 indicate ownership. Never unlink or replace it while a worker may be running.
+Killing only Node leaves detached process groups alive. Before restarting after
+a crash, check that the unit's entire cgroup, including yt-dlp and FFmpeg, has
+exited. The SQLite lock cannot prove that a file has no surviving writer.
 
 Before the first claim the worker resets interrupted jobs once, then cancels pending
 Shorts downloads. Interrupted jobs return to `pending` without consuming an attempt.
 If interrupted during chapter lookup, a `ready` media status and a nonempty regular
 file allow the worker to resume chapter lookup without downloading or remuxing again.
-Missing files go through the normal download path.
+Missing files go through the normal download path. Empty regular destinations
+are removed before yt-dlp starts so it cannot skip them on the last attempt.
 For each non-Short video and audio status left at `queued` or `downloading`, the
 worker restores `queued` if the matching job exists and `none` otherwise. A manual
 download request can also recreate a missing job before the next restart.

@@ -20,6 +20,25 @@ import {
   setChannelTags,
 } from '../lib/channel.ts';
 import { setShortsCleanerEnabled } from '../lib/shorts-cleaner.ts';
+import { saveLimits, validLimits, workerStatus } from '../queue/limits.ts';
+
+export function handleWorkerLimits(req: IncomingMessage, res: ServerResponse) {
+  if (!requireAdminApi(req, res)) return;
+  json(res, 200, { ok: true, ...workerStatus() });
+}
+
+export async function handleSetWorkerLimits(req: IncomingMessage, res: ServerResponse) {
+  if (!requireAdminApi(req, res) || !checkCsrf(req, res)) return;
+  let data: unknown;
+  try {
+    data = JSON.parse(await readBody(req));
+  } catch {
+    return json(res, 400, { error: 'invalid json' });
+  }
+  if (!validLimits(data)) return json(res, 400, { error: 'invalid request' });
+  saveLimits(data);
+  json(res, 200, { ok: true, ...workerStatus() });
+}
 
 export async function handleSetShortsCleaner(
   req: IncomingMessage,

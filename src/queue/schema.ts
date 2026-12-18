@@ -12,7 +12,10 @@ export function pendingWhere(predicate: string): string {
   return predicate ? `status = 'pending' AND ${predicate}` : `status = 'pending'`;
 }
 
-export const jobYoutubeId = `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.youtubeId') END`;
+export function youtubeIdSql(payload: 'payload' | 'jobs.payload') {
+  return `CASE WHEN json_valid(${payload}) THEN json_extract(${payload}, '$.youtubeId') END`;
+}
+export const jobYoutubeId = youtubeIdSql('payload');
 export const active = `status IN ('pending', 'processing')`;
 
 const createJobs = `

@@ -20,6 +20,9 @@ function metadataWorker(fetchMeta) {
   return createWorkerRuntime({
     ...dependencies,
     ...queue,
+    readLimits: () => ({ media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 }),
+    canStartYtdlp: () => true,
+    setYtdlpLimit() {},
     fetchMeta,
     error() {},
   });

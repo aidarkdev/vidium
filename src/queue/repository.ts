@@ -1,6 +1,6 @@
 import { db, immediate } from '../lib/db.ts';
 import { setAudioStatus, setVideoStatus, videoExists } from '../lib/video-mutations.ts';
-import { active, groups, jobYoutubeId, pendingWhere } from './schema.ts';
+import { active, groups, jobYoutubeId, pendingWhere, youtubeIdSql } from './schema.ts';
 import type { Job, JobAdminRow, JobType, BackgroundJobType, MetadataResult } from './types.ts';
 
 const MAX_ATTEMPTS = 3;
@@ -14,7 +14,7 @@ const stmtEnqueue = db.prepare(`
 const stmtMedia = db.prepare(`SELECT video_status, audio_status FROM videos
   WHERE youtube_id = ? AND short_marked_at IS NULL`);
 export const activeJobSql = `SELECT id, status FROM jobs
-  WHERE ${active} AND type = ? AND ${jobYoutubeId} = ? LIMIT 1`;
+  WHERE ${active} AND type = ? AND ${jobYoutubeId} = ? ORDER BY status DESC LIMIT 1`;
 const stmtActive = db.prepare(activeJobSql);
 const stmtPromote = db.prepare(`UPDATE jobs SET priority = 10 WHERE id = ? AND status = 'pending'`);
 
@@ -31,11 +31,21 @@ const stmtCancelPendingShorts = db.prepare(`
 type Group = keyof typeof groups;
 
 export function claimSql(group: Group, normalOnly: boolean): string {
+  // One ID owns all media outputs, fragments, remux files and chapters.
+  // The thumbnail namespace is independent. Only inspect the few running rows.
+  const conflict =
+    group === 'media' || group === 'thumbnail'
+      ? `AND NOT EXISTS (SELECT 1 FROM jobs AS running INDEXED BY idx_jobs_status
+         WHERE running.status = 'processing' AND ${groups[group]}
+           AND ${jobYoutubeId} = ${youtubeIdSql('jobs.payload')})`
+      : '';
   return `UPDATE jobs SET status = 'processing', attempts = attempts + 1 WHERE id = (
     SELECT id FROM jobs WHERE ${pendingWhere(groups[group])}
+      ${conflict}
       ${normalOnly ? 'AND priority = 0' : ''}
       ORDER BY priority DESC, created_at, id LIMIT 1
-  ) RETURNING id, type, payload, priority, (${markedDownload}) AS marked`;
+  ) RETURNING id, type, payload, priority, (${markedDownload}) AS marked,
+      CAST(${jobYoutubeId} AS TEXT) AS resource`;
 }
 
 const stmtComplete = db.prepare(`
@@ -145,7 +155,7 @@ export function createTake(group: Group) {
     while (true) {
       const preferred = highStarts >= HIGH_START_LIMIT ? normal.get() : undefined;
       const row = (preferred ?? next.get()) as
-        | (Job & { marked: number; priority: number })
+        | (Job & { marked: number; priority: number; resource: unknown })
         | undefined;
       if (!row) return undefined;
       if (row.marked) {
@@ -153,7 +163,13 @@ export function createTake(group: Group) {
         continue;
       }
       highStarts = row.priority === 0 ? 0 : Math.min(highStarts + 1, HIGH_START_LIMIT);
-      return { id: row.id, type: row.type, payload: row.payload };
+      const job = { id: row.id, type: row.type, payload: row.payload };
+      // SQLite and JSON.parse disagree on duplicate keys. Never write under
+      // a different ID from the one protected by the claim.
+      if (group === 'media' || group === 'thumbnail') {
+        return { ...job, resource: row.resource };
+      }
+      return job;
     }
   };
 }

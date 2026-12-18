@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,6 +70,37 @@ test.beforeEach(() => {
   `);
 });
 
+test('stage 8 bootstrap adds limits once and preserves pause and pending retries', () => {
+  db.exec(`DROP TABLE worker_limits;
+    INSERT INTO jobs(type,payload,priority,attempts)
+    VALUES ('download_video','{"youtubeId":"upgrade0001"}',10,2)`);
+  const before = db.prepare('SELECT * FROM jobs').all();
+  const bootstrap = () =>
+    execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', "import { db } from './src/lib/db.ts'; db.close()"],
+      { timeout: 5000 },
+    );
+  bootstrap();
+  db.exec('INSERT INTO worker_limits VALUES (1,0,0,1)');
+  const version = db.prepare('PRAGMA schema_version').get();
+  bootstrap();
+  assert.deepEqual(db.prepare('PRAGMA schema_version').get(), version);
+  assert.deepEqual(db.prepare('SELECT * FROM jobs').all(), before);
+  assert.equal(db.prepare('SELECT media_slots FROM worker_limits').get().media_slots, 0);
+  assert.throws(() => db.exec('UPDATE worker_limits SET ytdlp_limit=0'), /CHECK/);
+  db.exec('DELETE FROM worker_limits');
+});
+
+test('invalid JSON and out-of-range numeric resource keys cannot break the drain', () => {
+  const media = createTake('media');
+  for (const payload of ['{bad', '{"youtubeId":9223372036854775807}']) insertRawJob({ payload });
+  enqueue('download_audio', { youtubeId: 'legit000001' });
+  assert.equal(media().resource, null);
+  assert.equal(media().resource, '9223372036854775807');
+  assert.equal(media().resource, 'legit000001');
+});
+
 test('group claims use the ordered partial indexes on a large mixed queue', () => {
   db.exec(`
     WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < 10000)
@@ -76,6 +108,8 @@ test('group claims use the ordered partial indexes on a large mixed queue', () =
       SELECT CASE WHEN i%2=0 THEN 'download_thumbnail' ELSE 'download_audio' END,
         json_object('youtubeId', printf('%011d',i)), CASE WHEN i%10=1 THEN 10 ELSE 0 END FROM ids;
     INSERT INTO jobs(type) VALUES ('crawl_channel');
+    INSERT INTO jobs(type,payload,status)
+      SELECT type,payload,'processing' FROM jobs WHERE id IN (1,2,3);
   `);
   function plan(sql) {
     return db
@@ -88,15 +122,60 @@ test('group claims use the ordered partial indexes on a large mixed queue', () =
     for (const normalOnly of [false, true]) {
       const details = plan(claimSql(group, normalOnly));
       assert.match(details, new RegExp(`INDEX idx_jobs_${group} `));
-      assert.doesNotMatch(details, /SCAN jobs|TEMP B-TREE/);
+      assert.doesNotMatch(details, /SCAN (jobs|running)|TEMP B-TREE/);
+      if (group === 'media' || group === 'thumbnail')
+        assert.match(details, /SEARCH running USING INDEX idx_jobs_status/);
     }
   }
   assert.match(plan(activeJobSql), /idx_jobs_active_youtube/);
   const catalog = createTake('catalog');
   assert.equal(catalog().type, 'crawl_channel');
   assert.equal(catalog(), undefined);
-  assert.equal(createTake('thumbnail')().id, 2);
-  assert.equal(createTake('media')().id, 1);
+  assert.equal(createTake('thumbnail')().id, 4);
+  assert.equal(createTake('media')().id, 11);
+  assert.equal(db.prepare(claimSql('media', true)).get().id, 5);
+});
+
+test('processing owns a resource across duplicate IDs, admin actions and retries', () => {
+  const youtubeId = 'resource001';
+  db.prepare("INSERT INTO videos(uid,youtube_id) VALUES ('a',?)").run(youtubeId);
+  const media = createTake('media');
+  const thumb = createTake('thumbnail');
+  for (const type of [
+    'download_video',
+    'download_audio',
+    'download_video',
+    'download_thumbnail',
+    'download_thumbnail',
+  ])
+    enqueue(type, { youtubeId });
+  enqueue('download_audio', { youtubeId: 'resource002' });
+  assert.equal(media().id, 1);
+  assert.equal(media().id, 6);
+  assert.equal(thumb().id, 4);
+  assert.equal(thumb(), undefined);
+  complete(4);
+  assert.equal(media(), undefined);
+  assert.equal(requestMedia(youtubeId, 'video'), 'downloading');
+  assert.deepEqual(
+    jobs()
+      .slice(1, 3)
+      .map((j) => [j.status, j.attempts]),
+    [
+      ['pending', 0],
+      ['pending', 0],
+    ],
+  );
+  assert.equal(resetMedia(youtubeId), 'processing');
+  assert.equal(deleteMedia(youtubeId, 'files'), 'processing');
+  assert.equal(deleteJobById(1), 'processing');
+  assert.equal(deleteJobById(3).deleted, true);
+  fail(1, 'retry');
+  assert.equal(media().id, 1);
+  assert.equal(media(), undefined);
+  complete(1);
+  assert.equal(media().id, 2);
+  assert.equal(thumb().id, 5);
 });
 
 test('five high starts force one FIFO normal start per consumer, even after empty polls', () => {
