@@ -5,6 +5,7 @@
  * Feed contains up to 15 most recent videos.
  */
 
+import type { VideoEntry } from '../catalog/video-types.ts';
 import { isValidVideoId, parseDate } from '../lib/validation.ts';
 
 /** Decode common HTML entities found in YouTube feed titles. */
@@ -21,11 +22,7 @@ function decodeEntities(s: string): string {
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-export interface RssEntry {
-  youtubeId: string;
-  title: string;
-  date: string;
-}
+export type RssEntry = Omit<VideoEntry, 'duration'>;
 
 // ── Internal ──────────────────────────────────────────────────────────────────
 

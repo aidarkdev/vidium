@@ -251,6 +251,11 @@ Examples:
 
 ## Queue scheduling
 
+`src/queue/types.ts` pairs each job type with its payload. `enqueue` accepts
+`{ channelId, url }` for crawls and `{ youtubeId }` for downloads. Metadata jobs
+also carry `{ youtubeId }` but go through `requestMetadata` for deduplication.
+These producer types do not validate stored JSON; consumers still parse it at runtime.
+
 One `vidium-worker` runs three independent consumers of the same SQLite queue:
 
 | Consumer | Job types | Limit |

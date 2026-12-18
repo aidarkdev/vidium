@@ -1,11 +1,14 @@
-export type JobType =
-  | 'download_video'
-  | 'download_audio'
-  | 'download_thumbnail'
-  | 'crawl_channel'
-  | 'fetch_metadata';
+export type DownloadType = 'download_video' | 'download_audio' | 'download_thumbnail';
+export type VideoPayload = { youtubeId: string };
+export type CrawlPayload = { channelId: number; url: string };
 
-export type BackgroundJobType = Exclude<JobType, 'fetch_metadata'>;
+export type EnqueueArgs =
+  | [type: DownloadType, payload: VideoPayload]
+  | [type: 'crawl_channel', payload: CrawlPayload];
+
+export type JobArgs = EnqueueArgs | [type: 'fetch_metadata', payload: VideoPayload];
+export type JobType = JobArgs[0];
+
 export type MetadataResult = 'added' | 'exists';
 
 export interface Job {

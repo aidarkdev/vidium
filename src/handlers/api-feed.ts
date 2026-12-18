@@ -1,6 +1,7 @@
 /** API handlers for feed data, status polling, and session feed preferences. */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { MediaStatus } from '../catalog/video-types.ts';
 import { updateSessionData } from '../lib/auth/sessions.ts';
 import {
   checkCsrf,
@@ -67,7 +68,7 @@ export function handleStatus(req: IncomingMessage, res: ServerResponse): void {
   const ids = (getQuery(req).ids ?? '').split(',').filter(Boolean);
   if (!ids.length) return json(res, 200, {});
 
-  const result: Record<string, { video: string; audio: string }> = {};
+  const result: Record<string, { video: MediaStatus; audio: MediaStatus }> = {};
   for (const uid of ids) {
     if (!isValidUid(uid)) continue;
     const v = session ? getVideoByUid(uid) : getGuestVisibleVideo(uid);

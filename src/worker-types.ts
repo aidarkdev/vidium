@@ -1,8 +1,8 @@
 import type { DeletedFile } from './lib/disk.ts';
-import type { Job, BackgroundJobType, MetadataResult } from './queue/types.ts';
+import type { Job, EnqueueArgs, MetadataResult } from './queue/types.ts';
 import type { DownloadDependencies } from './downloader/processor.ts';
 import type { insertVideos } from './lib/video-mutations.ts';
-import type { VideoEntry } from './lib/video-queries.ts';
+import type { VideoEntry } from './catalog/video-types.ts';
 import type { MediaSlot } from './infrastructure/ytdlp-executor.ts';
 
 export type WorkerLimits = { media_slots: number; thumbnail_slots: number; ytdlp_limit: number };
@@ -28,7 +28,7 @@ export interface WorkerRuntimeDependencies extends DownloadDependencies {
   downloadAudio(id: string, dir: string, slot?: MediaSlot): Promise<number>;
   fetchChapters(id: string, slot?: MediaSlot): ReturnType<DownloadDependencies['fetchChapters']>;
   crawlInitial: number;
-  enqueue(type: BackgroundJobType, payload: Record<string, unknown>): void;
+  enqueue(...args: EnqueueArgs): void;
   fetchMeta(youtubeId: string): Promise<VideoEntry>;
   videoExists(youtubeId: string): boolean;
   completeMetadata(id: number, result: MetadataResult): void;

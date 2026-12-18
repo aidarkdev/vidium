@@ -1,8 +1,9 @@
+import type { MediaStatus } from '../catalog/video-types.ts';
 import { db, immediate } from '../lib/db.ts';
 import { isValidVideoId } from '../lib/validation.ts';
 import { setAudioStatus, setVideoStatus, videoExists } from '../lib/video-mutations.ts';
 import { active, groups, jobYoutubeId, pendingWhere, youtubeIdSql } from './schema.ts';
-import type { Job, JobAdminRow, JobType, BackgroundJobType, MetadataResult } from './types.ts';
+import type { EnqueueArgs, Job, JobAdminRow, JobArgs, JobType, MetadataResult } from './types.ts';
 
 const MAX_ATTEMPTS = 3;
 const HIGH_START_LIMIT = 5;
@@ -89,20 +90,21 @@ const stmtGetJobById = db.prepare(`
 // Only the consumer may discard a marked download it just claimed.
 const stmtDiscardShort = db.prepare(`DELETE FROM jobs WHERE id = ? AND status = 'processing'`);
 
+function insertJob(priority: 0 | 10, ...[type, payload]: JobArgs) {
+  return stmtEnqueue.run(type, JSON.stringify(payload), priority).lastInsertRowid;
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
-export function enqueue(type: BackgroundJobType, payload: Record<string, unknown>): void {
-  stmtEnqueue.run(type, JSON.stringify(payload), 0);
+export function enqueue(...args: EnqueueArgs): void {
+  insertJob(0, ...args);
 }
 
 export function requestMetadata(youtubeId: string) {
   return immediate(() => {
     if (videoExists(youtubeId)) return { status: 'exists' } as const;
     const job = stmtActive.get('fetch_metadata', youtubeId);
-    const jobId = Number(
-      job?.id ??
-        stmtEnqueue.run('fetch_metadata', JSON.stringify({ youtubeId }), 10).lastInsertRowid,
-    );
+    const jobId = Number(job?.id ?? insertJob(10, 'fetch_metadata', { youtubeId }));
     return { status: 'queued', youtubeId, jobId } as const;
   });
 }
@@ -123,28 +125,24 @@ export function isMediaReady(youtubeId: string, kind: 'video' | 'audio'): boolea
   return stmtMedia.get(youtubeId)?.[`${kind}_status`] === 'ready';
 }
 
-export function requestMedia(youtubeId: string, kind: 'video' | 'audio'): string | undefined {
+export function requestMedia(youtubeId: string, kind: 'video' | 'audio'): MediaStatus | undefined {
   return immediate(() => {
     const video = stmtMedia.get(youtubeId);
-    let status = video?.[`${kind}_status`] as string | undefined;
-    if (status && status !== 'ready') {
-      const type = `download_${kind}`;
-      const job = stmtActive.get(type, youtubeId);
-      if (job?.status === 'pending') stmtPromote.run(job.id);
-      if (job?.status === 'processing') {
-        // Only the worker can change the stored status while it owns the job.
-        status = 'downloading';
-      } else {
-        // Repair legacy queued/downloading rows without a job, or a pending retry.
-        if (!job) stmtEnqueue.run(type, JSON.stringify({ youtubeId }), 10);
-        if (status !== 'queued') {
-          status = 'queued';
-          const setStatus = kind === 'video' ? setVideoStatus : setAudioStatus;
-          setStatus(youtubeId, status);
-        }
-      }
+    if (!video) return undefined;
+    const status = video[`${kind}_status`];
+    if (status === 'ready') return status;
+    const type = `download_${kind}` as const;
+    const job = stmtActive.get(type, youtubeId);
+    if (job?.status === 'pending') stmtPromote.run(job.id);
+    // Only the worker can change the stored status while it owns the job.
+    if (job?.status === 'processing') return 'downloading';
+    // Repair legacy queued/downloading rows without a job, or a pending retry.
+    if (!job) insertJob(10, type, { youtubeId });
+    if (status !== 'queued') {
+      const setStatus = kind === 'video' ? setVideoStatus : setAudioStatus;
+      setStatus(youtubeId, 'queued');
     }
-    return status;
+    return 'queued';
   });
 }
 

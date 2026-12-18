@@ -1,3 +1,4 @@
+import { MANUAL_CHANNEL_ID } from '../../catalog/manual-channel.ts';
 import {
   getAllChannels,
   getAllTags,
@@ -48,7 +49,7 @@ function labels(lang: string): Record<string, string> {
 }
 
 function manualChannelLabel(): string {
-  const manual = getChannelById(1);
+  const manual = getChannelById(MANUAL_CHANNEL_ID);
   return manual?.displayName || manual?.name || FEED_TAG_MANUAL;
 }
 

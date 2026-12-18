@@ -1,5 +1,6 @@
 import { lstatSync, unlinkSync } from 'node:fs';
 import { isValidVideoId } from '../lib/validation.ts';
+import type { DownloadType, VideoPayload } from '../queue/types.ts';
 import { refreshChapters } from './chapters.ts';
 import { runAudioDownload, type AudioDependencies } from './audio.ts';
 import { runThumbnailDownload, type ThumbnailDependencies } from './thumbnail.ts';
@@ -11,10 +12,7 @@ export type DownloadDependencies = VideoDependencies &
     isMediaReady(youtubeId: string, kind: 'video' | 'audio'): boolean;
   };
 
-type DownloadJob = {
-  type: 'download_video' | 'download_audio' | 'download_thumbnail';
-  youtubeId: string;
-};
+type DownloadJob = VideoPayload & { type: DownloadType };
 
 export async function processDownload(
   dependencies: DownloadDependencies,

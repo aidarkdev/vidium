@@ -1,6 +1,6 @@
-import { MANUAL_CHANNEL_ID } from '../lib/channel.ts';
 import { isValidVideoId } from '../lib/validation.ts';
-import type { VideoEntry } from '../lib/video-queries.ts';
+import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
+import type { VideoEntry } from './video-types.ts';
 import type { WorkerRuntimeDependencies } from '../worker-types.ts';
 import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
 

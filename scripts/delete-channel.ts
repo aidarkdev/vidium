@@ -10,7 +10,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../src/config.ts';
 import { db } from '../src/lib/db.ts';
-import { MANUAL_CHANNEL_ID } from '../src/lib/channel.ts';
+import { MANUAL_CHANNEL_ID } from '../src/catalog/manual-channel.ts';
 
 const channelIds = process.argv.slice(2).map((arg) => {
   const id = Number(arg);

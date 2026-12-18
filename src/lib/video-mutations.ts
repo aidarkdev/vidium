@@ -4,7 +4,8 @@
 
 import { randomBytes } from 'node:crypto';
 import { db } from './db.ts';
-import { normalizeChapters, type VideoChapter, type VideoEntry } from './video-queries.ts';
+import { normalizeChapters } from '../catalog/chapters.ts';
+import type { MediaStatus, VideoChapter, VideoEntry } from '../catalog/video-types.ts';
 
 const stmtExists = db.prepare(`SELECT id FROM videos WHERE youtube_id = ?`);
 const stmtSetVideoStatus = db.prepare(
@@ -34,11 +35,11 @@ export function videoExists(youtubeId: string): boolean {
   return !!stmtExists.get(youtubeId);
 }
 
-export function setVideoStatus(youtubeId: string, status: string): void {
+export function setVideoStatus(youtubeId: string, status: MediaStatus): void {
   stmtSetVideoStatus.run(status, status, youtubeId);
 }
 
-export function setAudioStatus(youtubeId: string, status: string): void {
+export function setAudioStatus(youtubeId: string, status: MediaStatus): void {
   stmtSetAudioStatus.run(status, status, youtubeId);
 }
 
