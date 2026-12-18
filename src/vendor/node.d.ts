@@ -172,6 +172,7 @@ declare module 'node:crypto' {
 
 declare module 'node:fs' {
   interface FileStats {
+    nlink: number;
     size: number;
     mtimeMs: number;
     isFile(): boolean;
@@ -187,7 +188,9 @@ declare module 'node:fs' {
     options: { throwIfNoEntry: false },
   ): FileStats | undefined;
   function existsSync(path: string): boolean;
-  function mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  function mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): void;
+  export function chmodSync(path: string, mode: number): void;
+  export function realpathSync(path: string): string;
   function unlinkSync(path: string): void;
   function statfsSync(path: string): {
     bsize: number;
@@ -201,7 +204,11 @@ declare module 'node:fs' {
     mtimeMs: number;
     isFile(): boolean;
   };
-  function writeFileSync(path: string, data: string | Buffer): void;
+  function writeFileSync(
+    path: string,
+    data: string | Buffer,
+    options?: { mode: number; flag: string },
+  ): void;
   function readdirSync(path: string): string[];
   function renameSync(oldPath: string, newPath: string): void;
   function createWriteStream(path: string): NodeJS.ReadableStream;

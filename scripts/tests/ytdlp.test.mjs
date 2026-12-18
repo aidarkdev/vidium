@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { processDownload } from '../../src/downloader/processor.ts';
+import { createExecutor } from '../../src/infrastructure/ytdlp-executor.ts';
+import { runProcess } from '../../src/infrastructure/process.ts';
 
 test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vidium-ytdlp-'));
@@ -24,6 +26,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
     SESSION_MAX_AGE: '60000',
     DEFAULT_LANG: 'ru',
   });
+  await writeFile(process.env.YTDLP_COOKIES, 'seed');
   await writeFile(
     join(dir, 'yt-dlp'),
     `#!${process.execPath}
@@ -33,7 +36,9 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
     }
     check('--js-runtimes', 'node:' + process.execPath);
     check('--proxy', process.env.YTDLP_PROXY);
-    check('--cookies', process.env.YTDLP_COOKIES);
+    const media = args.includes('--print') || (args.includes('--skip-download') && !args.includes('--playlist-items'));
+    check('--cookies', process.env.MEDIA_DIR + '/ytdlp-cookies/' + (media ? 'media-1' : 'catalog') + '.txt');
+    if (!args.includes('--ignore-config') || args.includes(process.env.YTDLP_COOKIES)) process.exit(9);
     if (args.includes('--playlist-items')) {
       check('--playlist-items', '2:15');
       if (!args.includes('--dump-single-json') || !args.includes('--ignore-errors')) process.exit(9);
@@ -58,7 +63,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   `,
     { mode: 0o755 },
   );
-  const { crawlChannel, downloadVideo, fetchChapters, fetchMeta } = await import(
+  const { crawlChannel, downloadVideo, downloadAudio, fetchChapters, fetchMeta } = await import(
     '../../src/infrastructure/ytdlp.ts'
   );
   assert.deepEqual(await crawlChannel('https://www.youtube.com/@example', 2, 15), {
@@ -66,6 +71,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
     entries: [{ youtubeId: 'abcdefghijk', title: 'Title', date: '2026-04-01', duration: 45 }],
   });
   assert.equal(await downloadVideo('abcdefghijk', dir), 42);
+  assert.equal(await downloadAudio('abcdefghijk', dir), 42);
   assert.deepEqual(await fetchChapters('abcdefghijk'), [{ title: 'Intro', start: 0, end: 5 }]);
   for (const [diagnostic, category] of [
     ['ProxyError: Connection refused', 'proxy_connection_failed'],
@@ -109,4 +115,101 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   } finally {
     process.env.PATH = path;
   }
+});
+
+test('executors serialize per slot, persist separate updates and rotate from a read-only seed', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-slots-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'seed');
+  const db = join(dir, 'db');
+  await writeFile(source, 'initial');
+  const catalog = createExecutor('catalog', db, source);
+  const media = createExecutor('media-1', db, source);
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const first = catalog(async (path) => {
+    started.resolve(path);
+    await gate.promise;
+    await writeFile(path, 'catalog update');
+    return 'ok';
+  });
+  const catalogPath = await started.promise;
+  let secondStarted = false;
+  const second = catalog(async (path) => {
+    secondStarted = true;
+    return readFile(path, 'utf8');
+  });
+  const mediaPath = await media(async (path) => {
+    assert.equal(await readFile(path, 'utf8'), 'initial');
+    await writeFile(path, 'media update');
+    return path;
+  });
+  assert.notEqual(catalogPath, mediaPath);
+  assert.equal(secondStarted, false);
+  gate.resolve();
+  await first;
+  assert.equal(await second, 'catalog update');
+  const read = (path) => readFile(path, 'utf8');
+  assert.equal(await read(source), 'initial');
+  assert.equal(await createExecutor('media-1', db, source)(read), 'media update');
+  const jars = join(dir, 'ytdlp-cookies');
+  assert.equal((await stat(jars)).mode & 0o777, 0o700);
+  for (const name of await readdir(jars)) {
+    assert.equal((await stat(join(jars, name))).mode & 0o777, 0o600);
+  }
+  await writeFile(catalogPath, 'interrupted');
+  assert.equal(await catalog(read), 'initial');
+  assert.equal(await media(read), 'media update');
+  await media(async (path) => {
+    await writeFile(source, 'rotated');
+    await writeFile(path, 'old session update');
+  });
+  assert.deepEqual(await Promise.all([catalog(read), media(read)]), ['rotated', 'rotated']);
+  await unlink(mediaPath);
+  assert.equal(await media(read), 'rotated');
+});
+
+test('cookie failures are sanitized, never fall back to anonymous and release the slot', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-secrets-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'private-name');
+  const db = join(dir, 'db');
+  const execute = createExecutor('catalog', db, source);
+  const rejected = () =>
+    assert.rejects(
+      execute(() => assert.fail('must not spawn')),
+      { message: 'yt-dlp cookies unavailable' },
+    );
+  await rejected();
+  await writeFile(source, 'seed');
+  await assert.rejects(
+    execute((path) =>
+      runProcess(
+        process.execPath,
+        [
+          '-e',
+          `require('node:fs').writeFileSync(process.argv[1],'partial');setInterval(()=>{},1000)`,
+          path,
+        ],
+        { timeoutMs: 250, maxStdoutBytes: 128 },
+      ),
+    ),
+    /timed out/,
+  );
+  const path = await execute(async (path) => path);
+  assert.equal(await readFile(path, 'utf8'), 'seed');
+  await unlink(path);
+  await symlink(source, path);
+  await rejected();
+  assert.equal(await readFile(source, 'utf8'), 'seed');
+  await unlink(source);
+  await rejected();
+});
+
+test('disabled cookies require no state directory', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-anon-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const execute = createExecutor('catalog', join(dir, 'db'), '');
+  await execute(async (path) => assert.equal(path, undefined));
+  assert.deepEqual(await readdir(dir), []);
 });

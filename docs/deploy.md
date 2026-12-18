@@ -228,6 +228,33 @@ have disabled delete buttons in `/admin`. For rollback deploy the previous check
 code and matching assets together with both services stopped. Corrected stale
 statuses persist; rolling back code does not restore deleted files or jobs.
 
+## Isolated yt-dlp cookies (stage 8.4)
+
+Use the normal full deploy. No database migration, new environment variables
+or systemd units are required. Before upgrading, stop `vidium-worker`, back up
+the configured cookie file securely and check that it is a nonempty regular
+Netscape file readable by `vidium` (`0600`, not a symlink, at most 8 MiB). If cookies are
+disabled, leave `YTDLP_COOKIES` empty. Move any required options out of local
+yt-dlp config files: the worker now ignores them.
+
+Keep the seed outside the reserved `ytdlp-cookies/` directory next to `DB_PATH`,
+normally `/opt/vidium/data/ytdlp-cookies/`. The worker needs write access to
+the database directory. After one catalog operation and one media download,
+check that `catalog.txt` and `media-1.txt` are separate files (`0600`, directory
+`0700`). Treat the directory and its backups as secrets. Do not print file
+contents or publish them with static assets.
+
+- Rotate by atomically replacing the seed at the same path with a fresh export.
+  Each executor picks up changed contents on its next call. Active processes
+  finish with their own copies. Restart the worker if the configured path changes.
+- To reset both copies, stop the worker, remove the reserved directory and
+  restart. For permanent removal, also clear `YTDLP_COOKIES` and remove the
+  seed before restarting. Disabling the setting alone leaves dormant copies.
+- To roll back, stop the worker, remove the reserved directory and restore the
+  8.3 code and matching assets. Ensure the original seed is writable by `vidium`
+  again: 8.3 passes that file directly to yt-dlp. Restart the services normally.
+  No queue conversion is needed. Per-executor changes are not merged into the seed.
+
 ## Asynchronous manual additions (stage 8.3)
 
 Use a full checked deploy, including matching browser assets. Before upgrading,
