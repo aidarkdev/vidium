@@ -155,15 +155,21 @@ export function createWorkerRuntime(
   let lock: ReturnType<typeof acquireWorkerLock> | undefined;
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
-  const dispatch = createDispatcher(dependencies, (index) => {
-    const slot = mediaSlots[index];
-    return {
-      ...dependencies,
-      downloadVideo: (id, dir) => dependencies.downloadVideo(id, dir, slot),
-      downloadAudio: (id, dir) => dependencies.downloadAudio(id, dir, slot),
-      fetchChapters: (id) => dependencies.fetchChapters(id, slot),
-    };
-  });
+  const downloads = mediaSlots.map<DownloadDependencies>((slot) => ({
+    mediaDir: dependencies.mediaDir,
+    isMediaReady: dependencies.isMediaReady,
+    setVideoStatus: dependencies.setVideoStatus,
+    setAudioStatus: dependencies.setAudioStatus,
+    setDurationIfZero: dependencies.setDurationIfZero,
+    setVideoChapters: dependencies.setVideoChapters,
+    remuxAudio: dependencies.remuxAudio,
+    fetch: dependencies.fetch,
+    error: dependencies.error,
+    downloadVideo: (id, dir) => dependencies.downloadVideo(id, dir, slot),
+    downloadAudio: (id, dir) => dependencies.downloadAudio(id, dir, slot),
+    fetchChapters: (id) => dependencies.fetchChapters(id, slot),
+  }));
+  const dispatch = createDispatcher(dependencies, (index) => downloads[index]);
   const consumers = createConsumers(dependencies, () => stopping, dispatch);
   const { startJobDrains, isDownloadActive } = consumers;
   let activeDisk: Promise<void> | undefined;

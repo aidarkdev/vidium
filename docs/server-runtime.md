@@ -290,7 +290,9 @@ No transaction on the application database spans network requests or subprocesse
 `src/queue/consumer.ts` schedules groups and protects claimed download IDs for
 both cleaners until execution settles. `src/queue/dispatcher.ts` validates the
 payload, routes a single job and records its outcome, leaving successful metadata
-completion to catalog ingestion. `src/worker.ts` binds each media slot to the
+completion to catalog ingestion. Stored crawl URLs must pass the same YouTube
+channel parser as new submissions before reaching yt-dlp.
+`src/worker.ts` binds each media slot to the
 same yt-dlp executor for downloads and chapters. Single-job runs and background
 drains use the same scheduler and dispatcher.
 

@@ -1,7 +1,7 @@
 import { runMetadata, type MetadataDependencies } from '../catalog/add-video.ts';
 import { runChannelCrawl, type CrawlerDependencies } from '../catalog/crawler.ts';
 import { processDownload, type DownloadDependencies } from '../downloader/processor.ts';
-import { isValidVideoId } from '../lib/validation.ts';
+import { isValidVideoId, parseChannelUrl } from '../lib/validation.ts';
 import type { Job } from './types.ts';
 
 export interface DispatcherDependencies extends MetadataDependencies, CrawlerDependencies {
@@ -36,8 +36,7 @@ export function createDispatcher(
         if (
           !Number.isSafeInteger(data?.channelId) ||
           data.channelId < 1 ||
-          typeof data.url !== 'string' ||
-          !data.url.trim()
+          !parseChannelUrl(data.url)
         )
           throw new Error('invalid crawl payload');
         await runChannelCrawl(dependencies, data);

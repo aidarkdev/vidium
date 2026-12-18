@@ -375,7 +375,7 @@ test('late downloads of old Shorts are discarded without blocking a crawl or nor
   for (const type of ['download_video', 'download_audio', 'download_thumbnail']) {
     queue.enqueue(type, { youtubeId });
   }
-  queue.enqueue('crawl_channel', { youtubeId, channelId: 1, url: 'channel' });
+  queue.enqueue('crawl_channel', { youtubeId, channelId: 1, url: 'https://youtube.com/@channel' });
   queue.enqueue('download_video', { youtubeId: 'other000001' });
   const fake = createFakeDependencies({ ...queue });
   const runtime = createWorkerRuntime(fake.dependencies);
@@ -556,6 +556,22 @@ test('thumbnail jobs skip existing files and download missing files', async () =
   assert.deepEqual(fake.calls.complete, [5, 6]);
 });
 
+test('invalid stored channel URLs fail before reaching the crawler', async () => {
+  const fake = createFakeDependencies();
+  const runtime = createWorkerRuntime(fake.dependencies);
+  const urls = ['https://example.com/@channel', 'https://youtube.com/@bad%2Fpath', '--version'];
+  for (const [index, url] of urls.entries()) {
+    fake.queue.push(job(index + 1, 'crawl_channel', { channelId: 17, url }));
+    assert.equal(await runtime.runNextJob('catalog'), true);
+  }
+  assert.deepEqual(fake.calls.crawlChannel, []);
+  assert.deepEqual(fake.calls.complete, []);
+  assert.deepEqual(
+    fake.calls.fail,
+    urls.map((_, index) => ({ id: index + 1, error: 'invalid crawl payload' })),
+  );
+});
+
 test('crawl inserts new videos and creates thumbnail and enabled auto-download jobs', async () => {
   const entries = [
     { youtubeId: 'newvideo001', title: 'New', date: '2026-08-16', duration: 10 },
@@ -576,13 +592,12 @@ test('crawl inserts new videos and creates thumbnail and enabled auto-download j
       return { autoDownloadVideo: true, autoDownloadAudio: true };
     },
   });
-  fake.queue.push(job(7, 'crawl_channel', { channelId: 17, url: 'https://youtube.test/channel' }));
+  const url = 'https://www.youtube.com/@Канал/streams';
+  fake.queue.push(job(7, 'crawl_channel', { channelId: 17, url }));
 
   await createWorkerRuntime(fake.dependencies).runNextJob('catalog');
 
-  assert.deepEqual(fake.calls.crawlChannel, [
-    { url: 'https://youtube.test/channel', start: 1, end: 9 },
-  ]);
+  assert.deepEqual(fake.calls.crawlChannel, [{ url, start: 1, end: 9 }]);
   assert.deepEqual(fake.calls.insertVideos, [{ entries, channelId: 17, sourceType: 'channel' }]);
   assert.deepEqual(fake.calls.enqueue, [
     { type: 'download_thumbnail', payload: { youtubeId: 'newvideo001' } },
@@ -960,7 +975,7 @@ test('proxy cooldown gates SQLite claims and queued calls, one probe doubles del
   runtime.start();
   const tick = fake.intervals[0].handler;
   await new Promise((resolve) => setImmediate(resolve));
-  queue.enqueue('crawl_channel', { channelId: 1, url: 'later' });
+  queue.enqueue('crawl_channel', { channelId: 1, url: 'https://youtube.com/@later' });
   queue.enqueue('download_thumbnail', { youtubeId: 'tunnel00001' });
   tick();
   assert.equal(fake.calls.fetch.length, 1);
@@ -993,7 +1008,7 @@ test('three SQLite consumers advance independently, claim once and drain on stop
   const fake = createFakeDependencies({
     ...queue,
     crawlChannel(url) {
-      if (url === 'first') return crawl.promise;
+      if (url === 'https://youtube.com/@first') return crawl.promise;
       nextCrawl.resolve();
       return { entries: [] };
     },
@@ -1011,8 +1026,8 @@ test('three SQLite consumers advance independently, claim once and drain on stop
   });
   queue.enqueue('download_video', { youtubeId });
   queue.enqueue('download_audio', { youtubeId });
-  queue.enqueue('crawl_channel', { channelId: 1, url: 'first' });
-  queue.enqueue('crawl_channel', { channelId: 2, url: 'second' });
+  queue.enqueue('crawl_channel', { channelId: 1, url: 'https://youtube.com/@first' });
+  queue.enqueue('crawl_channel', { channelId: 2, url: 'https://youtube.com/@second' });
   queue.enqueue('download_thumbnail', { youtubeId });
   queue.enqueue('download_thumbnail', { youtubeId: 'parallel002' });
   const runtime = createWorkerRuntime(fake.dependencies);
@@ -1079,7 +1094,7 @@ test('shutdown waits for all consumers and maintenance without claiming follow-u
   runtime.start();
   await flushPromises();
   for (const timer of fake.intervals) timer.handler();
-  queue.enqueue('crawl_channel', { channelId: 1, url: 'later' });
+  queue.enqueue('crawl_channel', { channelId: 1, url: 'https://youtube.com/@later' });
   queue.enqueue('download_audio', { youtubeId });
   queue.enqueue('download_thumbnail', { youtubeId: 'stopping003' });
   let stopped = false;
@@ -1158,7 +1173,9 @@ test('active download blocks another media claim but not periodic work', async (
   });
   fake.queue.push(job(10, 'download_video', { youtubeId: 'active00002' }));
   fake.queue.push(job(11, 'download_audio', { youtubeId: 'active00003' }));
-  fake.queue.push(job(12, 'crawl_channel', { channelId: 1, url: 'during-download' }));
+  fake.queue.push(
+    job(12, 'crawl_channel', { channelId: 1, url: 'https://youtube.com/@during-download' }),
+  );
   const runtime = createWorkerRuntime(fake.dependencies);
   runtime.start();
   await Promise.all([runtime.startRssPoll(), runtime.startShortsPoll()]);
