@@ -234,9 +234,9 @@ export function getGuestVisibleChannels(): Channel[] {
 export function normalizeChannelTags(rawTags: string): string[] {
   const seen = new Set<string>();
   return rawTags
+    .toLowerCase()
     .replace(/[^\p{L}\p{N},_-]/gu, '')
     .split(',')
-    .map((tag) => tag.trim().toLowerCase())
     .filter(Boolean)
     .filter((tag) => {
       if (seen.has(tag)) return false;
