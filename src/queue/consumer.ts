@@ -38,6 +38,7 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
   }
 
   async function processJob(job: Job, index: number): Promise<boolean> {
+    let resource: unknown;
     try {
       const data = parseJobPayload(job.payload);
       if (job.type === 'fetch_metadata') {
@@ -49,6 +50,7 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
       } else {
         if ('resource' in job && data?.youtubeId !== job.resource)
           throw new Error('invalid video ID');
+        resource = job.resource;
         activeDownloads.set(job.id, data?.youtubeId);
         const slot = mediaSlots[index];
         await processDownload(
@@ -69,7 +71,7 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
           : err instanceof Error
             ? err.message
             : String(err);
-      dependencies.fail(job.id, msg);
+      dependencies.fail(job.id, msg, resource);
       dependencies.error(`job ${job.id} (${job.type}) failed:`, msg);
     } finally {
       activeDownloads.delete(job.id);

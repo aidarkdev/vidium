@@ -257,6 +257,63 @@ test('failed status write rolls back the new manual job', () => {
   }
 });
 
+test('failed retry status write rolls back the job outcome and error', () => {
+  db.exec(`INSERT INTO videos(uid,youtube_id,audio_status) VALUES ('rollback','rollback001','downloading');
+    CREATE TRIGGER reject_retry BEFORE UPDATE OF audio_status ON videos
+      BEGIN SELECT RAISE(ABORT,'write failed'); END;`);
+  try {
+    enqueue('download_audio', { youtubeId: 'rollback001' });
+    const job = createTake('media')();
+    const before = jobs();
+    assert.throws(() => fail(job.id, 'network', job.resource), /write failed/);
+    assert.deepEqual(jobs(), before);
+    assert.equal(db.prepare('SELECT audio_status FROM videos').get().audio_status, 'downloading');
+  } finally {
+    db.exec('DROP TRIGGER reject_retry');
+  }
+});
+
+test('thumbnail and catalog failures cannot change media for the same ID', () => {
+  const youtubeId = 'retry000001';
+  db.exec(`INSERT INTO videos(uid,youtube_id,video_status,audio_status)
+    VALUES ('retry','retry000001','downloading','downloading')`);
+  for (const type of ['download_thumbnail', 'crawl_channel', 'fetch_metadata']) {
+    const id = insertRawJob({
+      type,
+      payload: JSON.stringify({ youtubeId }),
+      status: 'processing',
+      attempts: 3,
+    });
+    fail(id, 'network', youtubeId);
+    assert.equal(getJobAdminById(id).status, 'failed');
+  }
+  assert.deepEqual(
+    { ...db.prepare('SELECT video_status, audio_status FROM videos').get() },
+    {
+      video_status: 'downloading',
+      audio_status: 'downloading',
+    },
+  );
+});
+
+test('exhausted media yields to a pending duplicate and never clears published files', () => {
+  const payload = JSON.stringify({ youtubeId: 'retry000001' });
+  db.exec(
+    `INSERT INTO videos(uid,youtube_id,video_status) VALUES ('retry','retry000001','downloading')`,
+  );
+  insertRawJob({ payload, attempts: 2 });
+  insertRawJob({ payload, attempts: 2 });
+  const claim = createTake('media');
+  const first = claim();
+  fail(first.id, 'network', first.resource);
+  assert.equal(getJobAdminById(first.id).status, 'failed');
+  assert.equal(db.prepare('SELECT video_status FROM videos').get().video_status, 'queued');
+  const second = claim();
+  db.exec("UPDATE videos SET video_status='ready'");
+  fail(second.id, 'duration', second.resource);
+  assert.equal(db.prepare('SELECT video_status FROM videos').get().video_status, 'ready');
+});
+
 test('queue takes enqueued jobs in FIFO order, including equal timestamps', () => {
   enqueue('download_video', { youtubeId: 'first000001' });
   enqueue('download_audio', { youtubeId: 'second00001' });
@@ -302,11 +359,13 @@ test('complete marks a processing job done', () => {
 });
 
 test('fail retries twice with the latest error and fails on the third attempt', () => {
-  enqueue('download_video', { youtubeId: 'retry000001' });
+  db.exec("INSERT INTO videos(uid,youtube_id) VALUES ('retry','retry000001')");
+  requestMedia('retry000001', 'video');
+  const claim = createTake('media');
 
-  const first = take();
+  const first = claim();
   assert.ok(first);
-  fail(first.id, 'first error');
+  fail(first.id, 'first error', first.resource);
   assert.deepEqual(
     { ...db.prepare('SELECT status, attempts, error FROM jobs WHERE id = ?').get(first.id) },
     {
@@ -316,17 +375,18 @@ test('fail retries twice with the latest error and fails on the third attempt', 
     },
   );
 
-  const second = take();
+  const second = claim();
   assert.ok(second);
-  fail(second.id, 'second error');
+  fail(second.id, 'second error', second.resource);
   assert.deepEqual(
     { ...db.prepare('SELECT status, attempts, error FROM jobs WHERE id = ?').get(second.id) },
     { status: 'pending', attempts: 2, error: 'second error' },
   );
 
-  const third = take();
+  const third = claim();
   assert.ok(third);
-  fail(third.id, 'third error');
+  fail(third.id, 'third error', third.resource);
+  assert.equal(db.prepare('SELECT video_status FROM videos').get().video_status, 'none');
   assert.deepEqual(
     { ...db.prepare('SELECT status, attempts, error FROM jobs WHERE id = ?').get(third.id) },
     {

@@ -1,4 +1,5 @@
 import { db, immediate } from '../lib/db.ts';
+import { isValidVideoId } from '../lib/validation.ts';
 import { setAudioStatus, setVideoStatus, videoExists } from '../lib/video-mutations.ts';
 import { active, groups, jobYoutubeId, pendingWhere, youtubeIdSql } from './schema.ts';
 import type { Job, JobAdminRow, JobType, BackgroundJobType, MetadataResult } from './types.ts';
@@ -65,6 +66,7 @@ const stmtFail = db.prepare(`
   SET status = CASE WHEN attempts >= ${MAX_ATTEMPTS} OR (${markedDownload})
     THEN 'failed' ELSE 'pending' END, error = ?
   WHERE id = ?
+  RETURNING status, type, ${jobYoutubeId} = ? AS matches
 `);
 
 const stmtResetStale = db.prepare(`
@@ -184,8 +186,23 @@ export function complete(id: number): void {
   stmtComplete.run(id);
 }
 
-export function fail(id: number, error: string): void {
-  stmtFail.run(error, id);
+export function fail(id: number, error: string, resource: unknown): void {
+  immediate(() => {
+    const key = isValidVideoId(resource) ? resource : null;
+    const job = stmtFail.get(error, id, key);
+    if (!key || !job?.matches || (job.type !== 'download_video' && job.type !== 'download_audio'))
+      return;
+
+    const video = stmtMedia.get(key);
+    const isVideo = job.type === 'download_video';
+    if (!video || video[isVideo ? 'video_status' : 'audio_status'] === 'ready') return;
+
+    // A duplicate pending job can still own the next attempt after this one fails.
+    const activeJob = job.status === 'pending' ? job : stmtActive.get(job.type, key);
+    if (activeJob?.status === 'processing') return;
+    const setStatus = isVideo ? setVideoStatus : setAudioStatus;
+    setStatus(key, activeJob ? 'queued' : 'none');
+  });
 }
 
 export function resetStale(): void {

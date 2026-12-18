@@ -53,7 +53,7 @@ for (const [kind, folder, ext] of [
         }),
         empty ? /empty media file/ : /ENOENT/,
       );
-      assert.deepEqual(events.splice(0), [`${kind}:downloading`, `${kind}:none`]);
+      assert.deepEqual(events.splice(0), [`${kind}:downloading`]);
       assert.deepEqual(await readdir(join(mediaDir, folder)), []);
     }
     await run(type, {
@@ -118,7 +118,7 @@ test('audio waits for remux and rejects failures and invalid final output', asyn
     /ffmpeg failed/,
   );
   assert.equal(await readFile(file, 'utf8'), 'source');
-  assert.deepEqual(events.splice(0), ['audio:downloading', 'audio:none']);
+  assert.deepEqual(events.splice(0), ['audio:downloading']);
   await assert.rejects(
     run('download_audio', {
       downloadAudio,
@@ -126,7 +126,7 @@ test('audio waits for remux and rejects failures and invalid final output', asyn
     }),
     /empty media file/,
   );
-  assert.deepEqual(events, ['audio:downloading', 'audio:none']);
+  assert.deepEqual(events, ['audio:downloading']);
 });
 
 test('thumbnail rejects network, HTTP and empty responses, then publishes once', async (t) => {

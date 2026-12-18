@@ -34,7 +34,7 @@ export interface WorkerRuntimeDependencies extends DownloadDependencies {
   completeMetadata(id: number, result: MetadataResult): void;
   createTake(group: JobGroup): () => Job | undefined;
   complete(id: number): void;
-  fail(id: number, error: string): void;
+  fail(id: number, error: string, resource: unknown): void;
   resetStale(): void;
   crawlChannel(
     channelUrl: string,

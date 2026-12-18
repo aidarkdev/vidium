@@ -268,6 +268,15 @@ high-priority starts each consumer prefers one ordinary job. If none is waiting 
 serving high-priority jobs and checks again before each start. Retries count as starts;
 discarded Shorts do not. Restart clears the independent counters, preserving job priorities.
 
+On a media failure, the worker commits the job outcome and the matching video or
+audio status together in `BEGIN IMMEDIATE`. A pending retry stays `queued` in
+`/api/status` so the card keeps polling. The last failure resets that kind to
+`none` only when no other active job owns it. The worker checks the claimed
+resource against the payload and skips marked Shorts and already `ready` media.
+Only SQLite writes roll back together. Network calls, file publication and audio
+remux happen outside this transaction. The worker publishes `ready` before
+best-effort chapter lookup; a chapter failure still completes the job.
+
 Only the worker invokes yt-dlp and reads its cookie
 file setting. The HTTP process does not import the process or yt-dlp adapters.
 
