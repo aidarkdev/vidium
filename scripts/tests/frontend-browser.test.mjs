@@ -1372,6 +1372,22 @@ browserTest('feed card pager exposes error state for HTTP and JSON failures', as
 
 browserTest('feed card download patches the card, local queue, and polling ids', async (page) => {
   await page.clock.install({ time: new Date('2026-08-16T12:00:00Z') });
+  await page.evaluate(
+    ([key, first, second]) => {
+      localStorage.setItem(
+        key,
+        JSON.stringify([
+          { uid: second, type: 'video', addedAt: 20, title: ' Newest ' },
+          { uid: second, type: 'video', addedAt: 10, title: 'Older' },
+          { uid: first, type: 'audio' },
+          { uid: [first], type: 'audio' },
+          { uid: first, type: 'bad' },
+          null,
+        ]),
+      );
+    },
+    [queueKey, UID_ONE, UID_TWO],
+  );
   await page.route('**/api/download', (route) =>
     route.fulfill({ status: 200, json: { ok: true, status: 'queued' } }),
   );
@@ -1402,6 +1418,10 @@ browserTest('feed card download patches the card, local queue, and polling ids',
   assert.deepEqual(result.state.pollingIds, [UID_ONE]);
   assert.equal(result.state.localQueueItems[0].uid, UID_ONE);
   assert.equal(result.stored[0].status, 'queued');
+  assert.deepEqual(result.stored.slice(1), [
+    { uid: UID_TWO, type: 'video', addedAt: 20, title: 'Newest', status: 'none' },
+    { uid: UID_ONE, type: 'audio', addedAt: 0, title: UID_ONE, status: 'none' },
+  ]);
   assert.equal(result.events, 1);
   assert.equal(await page.locator(`[data-id="${UID_ONE}"] .btn-queued`).textContent(), 'Queued ↑');
 });
@@ -1954,6 +1974,130 @@ browserTest(
   },
 );
 
+const queueKey = 'vidium:media-queue:v1';
+
+for (const failure of ['invalid JSON', 'getItem', 'setItem']) {
+  browserTest(
+    `feed keeps an accepted download on local queue failure: ${failure}`,
+    async (page) => {
+      await page.route('**/api/download', (route) =>
+        route.fulfill({ json: { ok: true, status: 'queued' } }),
+      );
+      await page.route('**/api/status?*', (route) =>
+        route.fulfill({ json: { [UID_ONE]: { video: 'queued', audio: 'none' } } }),
+      );
+      await mountRealPart(page, {
+        partName: 'feed-card-pager',
+        id: 'pager',
+        state: feedPagerState(),
+      });
+      const raw = failure === 'invalid JSON' ? '{broken' : '[]';
+      await page.evaluate(
+        ([key, value, method]) => {
+          localStorage.setItem(key, value);
+          if (method !== 'invalid JSON')
+            Storage.prototype[method] = () => {
+              throw new DOMException('denied');
+            };
+        },
+        [queueKey, raw, failure],
+      );
+      await page
+        .locator(`[data-action="download"][data-id="${UID_ONE}"][data-type="video"]`)
+        .click();
+      await page.getByText('Storage failed').waitFor();
+      const state = await partState(page, 'pager');
+      assert.equal(state.cards[0].videoStatus, 'queued');
+      assert.deepEqual(state.pollingIds, [UID_ONE]);
+      assert.equal(await page.evaluate((key) => localStorage[key], queueKey), raw);
+    },
+  );
+}
+
+browserTest(
+  'acknowledged open queue refreshes on additions and stops polling on close',
+  async (page) => {
+    await page.clock.install();
+    await mountRealPart(page, { partName: 'media-queue', id: 'queue', state: mediaQueueState() });
+    await page.locator('[data-action="open"]').click();
+    let calls = 0;
+    await page.route('**/api/status?*', (route) => {
+      calls++;
+      return route.fulfill({ json: { [UID_ONE]: { video: 'downloading' } } });
+    });
+    await page.evaluate(async (uid) => {
+      const { addQueueItem } = await import('/static/js/media-queue.js');
+      addQueueItem({ uid, type: 'video', status: 'queued' });
+      addQueueItem({ uid, type: 'audio', status: 'ready' });
+    }, UID_ONE);
+    await page.clock.runFor(1);
+    await page.locator('.media-queue-status-downloading').waitFor();
+    assert.equal(await page.locator('.media-queue-row').count(), 2);
+    assert.equal((await partState(page, 'queue')).queueHintActive, false);
+    await page.locator('[data-action="close"]').click();
+    await page.clock.runFor(15000);
+    assert.equal(calls, 1);
+  },
+);
+
+for (const edit of ['add B', 'remove A', 're-add A']) {
+  browserTest(`media queue preserves a second tab's ${edit} during a poll`, async (page) => {
+    const popup = page.waitForEvent('popup');
+    await page.evaluate(() => {
+      window.open('/');
+    });
+    const other = await popup;
+    await other.waitForLoadState();
+    const a = { uid: UID_ONE, type: 'video', title: 'A', status: 'queued', addedAt: 1 };
+    await page.evaluate(
+      ([key, item]) => localStorage.setItem(key, JSON.stringify([item])),
+      [queueKey, a],
+    );
+    const held = Promise.withResolvers();
+    await page.route('**/api/status?*', (route) => held.resolve(route), { times: 1 });
+    await mountRealPart(page, { partName: 'media-queue', id: 'queue', state: mediaQueueState() });
+    await page.locator('[data-action="open"]').click();
+    const route = await held.promise;
+    assert.equal(new URL(route.request().url()).searchParams.get('ids'), UID_ONE);
+
+    let expected = [];
+    if (edit === 'remove A') {
+      await other.evaluate((key) => localStorage.setItem(key, '[]'), queueKey);
+    } else {
+      const uid = edit === 'add B' ? UID_TWO : UID_ONE;
+      await other.route('**/api/download', (r) =>
+        r.fulfill({ json: { ok: true, status: 'queued' } }),
+      );
+      await other.route('**/api/status?*', (r) =>
+        r.fulfill({ json: { [uid]: { video: 'queued', audio: 'none' } } }),
+      );
+      await mountRealPart(other, {
+        partName: 'feed-card-pager',
+        id: 'pager',
+        state: feedPagerState({ cards: [card({ uid })] }),
+      });
+      await other.locator('[data-action="download"][data-type="video"]').click();
+      await other.waitForFunction(
+        () => window.__VIDIUM_TEST__.instances.pager.state.cards[0].videoStatus === 'queued',
+      );
+      expected = await other.evaluate((key) => JSON.parse(localStorage.getItem(key)), queueKey);
+      assert.equal(expected[0].uid, uid);
+      assert.ok(expected[0].addedAt > a.addedAt);
+      if (edit === 'add B') expected[1] = { ...a, status: 'ready' };
+    }
+    await route.fulfill({ json: { [UID_ONE]: { video: 'ready' } } });
+    await page.waitForFunction(() => !window.__VIDIUM_TEST__.instances.queue.private.pollAbort);
+    assert.deepEqual(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), queueKey),
+      expected,
+    );
+    await page.locator('[data-action="close"]').click();
+    await page.route('**/api/status?*', (r) => r.fulfill({ json: {} }));
+    await page.locator('[data-action="open"]').click();
+    assert.deepEqual((await partState(page, 'queue')).items, expected);
+  });
+}
+
 browserTest(
   'media queue reads, normalizes, removes, and clears valid localStorage items',
   async (page) => {
@@ -2014,7 +2158,8 @@ browserTest(
     });
     await page.locator('[data-action="open"]').click();
     assert.equal((await partState(page, 'media-queue')).items.length, 0);
-    assert.equal((await partState(page, 'media-queue')).storageError, false);
+    assert.equal((await partState(page, 'media-queue')).storageError, true);
+    assert.equal(await page.evaluate((key) => localStorage.getItem(key), queueKey), '{broken');
 
     await page.locator('[data-action="close"]').click();
     await page.evaluate(() => {

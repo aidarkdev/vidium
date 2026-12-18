@@ -1,41 +1,6 @@
+import { addQueueItem, pendingStatuses, validMediaType } from '../../static/js/media-queue.js';
 import { cardHtml } from '../feed-page/template.js';
 import { cardsHtml, pagerHtml } from './template.js';
-
-const pendingStatuses = new Set(['queued', 'downloading']);
-const QUEUE_STORAGE_KEY = 'vidium:media-queue:v1';
-const QUEUE_ITEM_ADDED_EVENT = 'vidium:media-queue-item-added';
-const UID_RE = /^[A-Za-z0-9_-]{16,22}$/;
-
-function normalizeQueueItem(value) {
-  if (!value || typeof value !== 'object') return null;
-  if (!UID_RE.test(value.uid) || !['video', 'audio'].includes(value.type)) return null;
-  return {
-    uid: value.uid,
-    type: value.type,
-    title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : value.uid,
-    status: typeof value.status === 'string' && value.status ? value.status : 'none',
-    addedAt: Number.isFinite(value.addedAt) ? value.addedAt : 0,
-  };
-}
-
-function readLocalQueueItems() {
-  try {
-    const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
-    if (!raw) return [];
-    const values = JSON.parse(raw);
-    if (!Array.isArray(values)) return [];
-    return values.map(normalizeQueueItem).filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-function upsertLocalQueueItem(items, nextItem) {
-  return [
-    nextItem,
-    ...items.filter((item) => item.uid !== nextItem.uid || item.type !== nextItem.type),
-  ].sort((a, b) => b.addedAt - a.addedAt);
-}
 
 function normalizePage(value, fallback) {
   const page = Number.parseInt(String(value), 10);
@@ -242,7 +207,7 @@ export default {
       const btn = event.target.closest('[data-action="download"]');
       const id = btn.dataset.id;
       const type = btn.dataset.type;
-      if (!['video', 'audio'].includes(type)) return;
+      if (!validMediaType(type)) return;
 
       try {
         const res = await fetch('/api/download', {
@@ -264,19 +229,18 @@ export default {
         let pollingIds = part.state.pollingIds.filter((item) => item !== id);
         if (shouldPoll) pollingIds = [...pollingIds, id];
         const statusUpdate = { id, [statusField]: data.status };
-        const localQueueItems = upsertLocalQueueItem(readLocalQueueItems(), {
+        const queue = addQueueItem({
           uid: id,
           type,
           title: current.title,
           status: data.status,
-          addedAt: Date.now(),
         });
 
         part.set({
-          error: '',
+          error: queue.error ? part.state.strings.queueStorageError : '',
           pollingIds,
           patchCardStatusUpdates: [statusUpdate],
-          localQueueItems,
+          localQueueItems: queue.items ?? part.state.localQueueItems,
         });
         if (shouldPoll && !part.private.pollTimer && !part.private.pollAbort) {
           schedulePoll(part, 0);
@@ -299,14 +263,6 @@ export default {
     error: rerenderPager,
     patchCardStatusUpdates: applyCardStatusUpdates,
     pollingIds: () => {},
-    localQueueItems: (part, items) => {
-      try {
-        localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(items));
-        window.dispatchEvent(new CustomEvent(QUEUE_ITEM_ADDED_EVENT));
-      } catch {
-        part.set('error', part.state.strings.queueStorageError);
-      }
-    },
   },
   onMount: (part) => {
     part.private.onPopState = () => {

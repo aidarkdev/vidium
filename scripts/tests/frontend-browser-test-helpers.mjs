@@ -39,6 +39,8 @@ function decodeRequestPath(rawUrl) {
 }
 
 function resolveBrowserModule(path) {
+  if (path === '/static/js/media-queue.js')
+    return resolve(projectRoot, 'src/static/js/media-queue.js');
   if (path.startsWith('/engine/')) {
     const segments = path.slice('/engine/'.length).split('/');
     if (!segments.length || segments.some((segment) => !segment) || !path.endsWith('.js')) {
