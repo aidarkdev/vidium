@@ -44,9 +44,13 @@ for (const [kind, folder, ext] of [
     const { mediaDir, events, run } = await fixture(t);
     const file = join(mediaDir, folder, `${youtubeId}.${ext}`);
     for (const empty of [false, true]) {
-      if (empty) await writeFile(file, '');
       await assert.rejects(
-        run(type, { [download]: async () => 10 }),
+        run(type, {
+          async [download]() {
+            if (empty) await writeFile(file, '');
+            return 10;
+          },
+        }),
         empty ? /empty media file/ : /ENOENT/,
       );
       assert.deepEqual(events.splice(0), [`${kind}:downloading`, `${kind}:none`]);

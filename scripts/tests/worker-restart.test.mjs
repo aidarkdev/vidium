@@ -73,6 +73,7 @@ const id = args.at(-1).split('=').at(-1);
 const output = args[args.indexOf('-o')+1];
 const stage = args[1].endsWith('ffmpeg') ? 'remux' : args.includes('-o') ? 'download' : args.includes('--playlist-items') ? 'crawl' : 'chapters';
 const path = output.replace('%(id)s',id).replace('%(ext)s',output.includes('/audio/')?'m4a':'mp4');
+if (stage === 'download' && fs.existsSync(path)) process.exit(0);
 if (stage === 'download') fs.writeFileSync(path+'.part','data');
 const log = event => fs.appendFileSync(process.env.MEDIA_DIR+'/events',event+' '+process.pid+'\\n');
 log(stage);
@@ -99,6 +100,7 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
     ['video', 'chapters'],
     ['audio', 'chapters'],
     ['video', 'chapters', 'missing'],
+    ['video', 'chapters', 'empty'],
     ['audio', 'chapters', 'empty'],
     ['video', 'pool'],
   ]) {
@@ -110,7 +112,7 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
     db.exec(`DELETE FROM jobs; DELETE FROM videos;
       INSERT INTO videos(uid,youtube_id) VALUES ('v','restart0001'),('s','skipshort01');
       INSERT INTO jobs(type,payload,priority,attempts) VALUES
-        ('download_${kind}','{"youtubeId":"restart0001"}',10,1)`);
+        ('download_${kind}','{"youtubeId":"restart0001"}',10,2)`);
     if (pool)
       db.exec(`INSERT INTO worker_limits VALUES(1,0,2,4);
       INSERT INTO videos(uid,youtube_id) VALUES ('a','restart0002'),('b','restart0003');
@@ -150,6 +152,7 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
       } else await until(() => events(hold).length === 1);
       const pids = pool ? [...events('download'), ...events('crawl')] : events(hold);
       assert.equal(row().status, 'processing');
+      assert.equal(row().attempts, 3);
       if (hold === 'download' || pool) assert.ok(fs.statSync(`${path}.part`).size);
       else
         assert.equal(
@@ -180,7 +183,7 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
             'done',
         );
         assert.equal(row().status, 'pending');
-        assert.equal(row().attempts, 1);
+        assert.equal(row().attempts, 2);
         db.exec('UPDATE worker_limits SET thumbnail_slots=2');
         await until(
           () => db.prepare("SELECT count(*) n FROM jobs WHERE status='done'").get().n === 3,
@@ -193,7 +196,7 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
       );
       worker.kill('SIGTERM');
       assert.equal((await exit)[0], 0);
-      assert.deepEqual({ ...row() }, { status: 'done', attempts: 2, priority: 10 });
+      assert.deepEqual({ ...row() }, { status: 'done', attempts: 3, priority: 10 });
       assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, count);
       if (pool) {
         assert.equal(events('publish').length, 3);
