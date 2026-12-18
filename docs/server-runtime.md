@@ -249,6 +249,9 @@ download request can also recreate a missing job before the next restart.
 - `POST /api/admin/video/delete` refuses any processing job for that YouTube ID.
   `POST /api/admin/video/files/delete` and `POST /api/admin/video/status/reset`
   conflict only with running video or audio downloads for the ID.
+- File deletion also clears a stale `ready` status when the file is already missing
+  (`ENOENT`) and no matching download is pending or processing. `videoDeleted` and
+  `audioDeleted` report actual removals only, so they remain false for missing files.
 - These conflicts return HTTP 409 `{"error":"job_processing"}` before changing
   rows or files. Refresh the admin page after the job finishes. The server serializes
   checks and mutations with worker claims using `BEGIN IMMEDIATE`. File actions

@@ -470,7 +470,7 @@ test('add-video uses fake yt-dlp and handles invalid URLs and metadata failures'
   );
 });
 
-test('admin deletes media files and resets only statuses for files that existed', async () => {
+test('admin clears ready for both deleted and already missing media, reporting actual unlinks', async () => {
   const admin = h.seedUser({ login: 'files-admin', role: 'admin' });
   const session = h.sessionCookie(admin);
   const channel = h.seedChannel({ name: 'files-channel' });
@@ -501,8 +501,39 @@ test('admin deletes media files and resets only statuses for files that existed'
   assert.equal(await h.fileExists(videoPath), false);
   assert.deepEqual(
     { ...h.db.prepare('SELECT video_status, audio_status FROM videos').get() },
-    { video_status: 'none', audio_status: 'ready' },
+    { video_status: 'none', audio_status: 'none' },
   );
+});
+
+test('missing files clear only ready statuses without a matching active job', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const { youtubeId } = h.seedVideo({
+    channelId: 1,
+    youtubeId: 'missing0001',
+    videoStatus: 'ready',
+    audioStatus: 'ready',
+  });
+  h.seedJob({ youtubeId, type: 'download_audio' });
+  const remove = async () => {
+    const response = await h.sameOrigin('/api/admin/video/files/delete', {
+      method: 'POST',
+      cookie,
+      json: { youtubeId },
+    });
+    assert.deepEqual(await h.readJson(response, 200), {
+      ok: true,
+      videoDeleted: false,
+      audioDeleted: false,
+    });
+  };
+  await remove();
+  const statuses = () => ({
+    ...h.db.prepare('SELECT video_status, audio_status FROM videos').get(),
+  });
+  assert.deepEqual(statuses(), { video_status: 'none', audio_status: 'ready' });
+  h.db.exec("UPDATE videos SET video_status = 'expired'");
+  await remove();
+  assert.deepEqual(statuses(), { video_status: 'expired', audio_status: 'ready' });
 });
 
 test('admin deletes a video, its jobs and files', async () => {

@@ -16,6 +16,9 @@ const processingMedia = db.prepare(`${processing} AND ${groups.media}`);
 const removeRelated = `DELETE FROM jobs WHERE status != 'processing' AND ${jobYoutubeId} = ?`;
 const removeAllJobs = db.prepare(removeRelated);
 const removeMediaJobs = db.prepare(`${removeRelated} AND ${groups.media}`);
+const mediaStatus = db.prepare(
+  'SELECT video_status, audio_status FROM videos WHERE youtube_id = ?',
+);
 
 export function deleteJobById(jobId: number) {
   return immediate(() => {
@@ -75,14 +78,17 @@ export function deleteMedia(youtubeId: string, scope: 'files' | 'video') {
 
     // Hold the writer lock across just two local unlinks so a pending job cannot
     // start between the conflict check and file removal. Never await here.
-    let videoDeleted = false;
-    let audioDeleted = false;
+    const status = mediaStatus.get(youtubeId);
+    let videoDeleted: boolean;
+    let audioDeleted: boolean;
+    let resetVideo = false;
     try {
       videoDeleted = unlinkIfExists(`${config.MEDIA_DIR}/videos/${youtubeId}.mp4`);
+      resetVideo = videoDeleted || status?.video_status === 'ready';
       audioDeleted = unlinkIfExists(`${config.MEDIA_DIR}/audio/${youtubeId}.m4a`);
     } catch {
-      // SQLite cannot roll back a successful first unlink.
-      if (videoDeleted && !activeJob.get('download_video', youtubeId)) {
+      // Only reconcile the first file if its absence was confirmed before the error.
+      if (resetVideo && !activeJob.get('download_video', youtubeId)) {
         setMediaStatusesNone(youtubeId, { video: true, audio: false });
       }
       return 'file_error';
@@ -93,8 +99,10 @@ export function deleteMedia(youtubeId: string, scope: 'files' | 'video') {
       return { videoDeleted, audioDeleted, videoRemoved, jobsRemoved };
     }
     setMediaStatusesNone(youtubeId, {
-      video: videoDeleted && !activeJob.get('download_video', youtubeId),
-      audio: audioDeleted && !activeJob.get('download_audio', youtubeId),
+      video: resetVideo && !activeJob.get('download_video', youtubeId),
+      audio:
+        (audioDeleted || status?.audio_status === 'ready') &&
+        !activeJob.get('download_audio', youtubeId),
     });
     return { videoDeleted, audioDeleted };
   });
