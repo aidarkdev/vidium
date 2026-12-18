@@ -283,8 +283,10 @@ do not acquire an executor.
 
 With a configured proxy, explicit `proxy_connection_failed` diagnostics pause new
 catalog and media claims and queued yt-dlp calls for 5 seconds. One call probes
-after the pause. Repeated failures double the delay up to 60 seconds; a result
-without that diagnostic resets the delay. Generic network and individual video
+after the pause. A partial crawl can still publish entries while reporting a
+proxy failure. Repeated tunnel failures double the delay up to 60 seconds.
+An inconclusive probe (e.g. unavailable cookies or a missing executable) repeats
+the current delay. Success or a remote rejection resets it. Generic network and individual video
 errors do not open the circuit. Normal three-attempt job retry rules still apply;
 chapters remain best effort. RSS and thumbnails continue. Shutdown releases the
 cooldown for already claimed steps while retaining the process limit.
@@ -344,7 +346,8 @@ Before the first claim the worker resets interrupted jobs once, then cancels pen
 Shorts downloads. Interrupted jobs return to `pending` without consuming an attempt.
 If interrupted during chapter lookup, a `ready` media status and a nonempty regular
 file allow the worker to resume chapter lookup without downloading or remuxing again.
-Missing files go through the normal download path.
+Missing files go through the normal download path. Empty regular destinations
+are removed before yt-dlp starts so it cannot skip them on the last attempt.
 For each non-Short video and audio status left at `queued` or `downloading`, the
 worker restores `queued` if the matching job exists and `none` otherwise. A manual
 download request can also recreate a missing job before the next restart.

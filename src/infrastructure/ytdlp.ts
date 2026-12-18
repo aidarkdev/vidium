@@ -112,8 +112,8 @@ function classifyStderr(tail: string): string {
 }
 
 function run(slot: 'catalog' | MediaSlot, args: string[], limits: typeof download | typeof crawl) {
-  return registry.execute(slot, (cookies) =>
-    runProcess('yt-dlp', [...baseArgs(cookies), ...args], { ...limits, classifyStderr }),
+  return registry.execute(slot, (cookies, onPartial) =>
+    runProcess('yt-dlp', [...baseArgs(cookies), ...args], { ...limits, classifyStderr, onPartial }),
   );
 }
 

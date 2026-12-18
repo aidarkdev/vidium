@@ -15,8 +15,10 @@ worker, service, queue payload or media layout.
 ## Verification
 
 - TypeScript 6.0.3, Biome 2.4.12 lint and format checks passed.
-- `node --run test:coverage:server`: 169 passed, no skips. Lines 94.97%,
-  branches 87.92%, functions 93.78%.
+- `node --run test:coverage:server`: 170 passed, no skips. Lines 94.99%,
+  branches 88.00%, functions 93.81%. Partial crawls retained entries during
+  proxy failures; cookie preparation and executable lookup errors retained
+  the probe delay.
 - `node --run test:browser`: 62 passed in Google Chrome 158. Local
   `node --test scripts/tests/audio-remux.test.mjs`: 1 passed with real FFmpeg.
 - Temporary checkouts from `git archive` of stage 8 and stage 9: both built
@@ -31,7 +33,8 @@ worker, service, queue payload or media layout.
   lock file. Covered `.part`, interrupted MP4/M4A chapters, missing/empty
   outputs and six simultaneous jobs (three media, one crawl, two thumbnails).
   Recovery preserved attempts and priority, excluded Shorts and did not
-  republish healthy files. Both zero limits survived restart.
+  republish healthy files. Empty MP4 and M4A recovered on the last attempt
+  with a downloader that skips existing destinations. Both zero limits survived restart.
 - `EXPLAIN QUERY PLAN`, 10,000 mixed downloads plus crawl and busy leading
   keys: `SEARCH jobs USING INDEX idx_jobs_{media,thumbnail,catalog} (status=?)`;
   normal-only adds `AND priority=?`. For both download groups the correlated
@@ -46,13 +49,14 @@ worker, service, queue payload or media layout.
 ## Changed files
 
 - Worker: `src/worker.ts`, `src/worker-types.ts`,
-  `src/infrastructure/{ytdlp,ytdlp-executor}.ts`.
+  `src/downloader/processor.ts`, `src/infrastructure/{process,ytdlp,ytdlp-executor}.ts`.
 - Storage and queue: `src/lib/db.ts`, `src/queue/{consumer,limits,repository,schema,types}.ts`.
 - HTTP and UI: `src/server.ts`, `src/handlers/{api,api-admin}.ts`, `src/pages/lang.ts`,
   `src/parts/admin-page/{baker.ts,handlers.js,template.js}`, `src/static/css/style.css`.
 - Tests in `scripts/tests/`: `frontend-browser-test-states.mjs`, `frontend-browser.test.mjs`,
   `http-authorization-admin.test.mjs`, `http-catalog.test.mjs`, `http-test-helpers.mjs`,
-  `worker-queue.test.mjs`, `worker-restart.test.mjs`, `worker-runtime.test.mjs`, `ytdlp.test.mjs`.
+  `worker-downloader.test.mjs`, `worker-queue.test.mjs`, `worker-restart.test.mjs`,
+  `worker-runtime.test.mjs`, `ytdlp.test.mjs`.
 - Documentation: `SETUP.md`, `docs/{deploy,server-runtime,stage-9}.md`.
 
 ## Remaining work

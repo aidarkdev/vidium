@@ -175,13 +175,16 @@ export function createExecutor(slot: Slot, dbPath: string, source: string) {
 
 /** FIFO among runnable calls. A second call on a busy ID consumes no capacity. */
 export function createRegistry(dbPath: string, source: string, proxy = false) {
-  type Run = (cookies?: string) => Promise<string>;
+  type Run = (
+    cookies: string | undefined,
+    onPartial: (classification: string) => void,
+  ) => Promise<string>;
   const executors = new Map<Slot, ReturnType<typeof createExecutor>>();
   const running = new Set<Slot>();
   const waiting: { slot: Slot; start: () => void }[] = [];
   let limit = 2;
   let retryAt = 0;
-  let delay = 5000;
+  let delay = 0;
   let probing = false;
   let draining = false;
   let wake: unknown;
@@ -219,25 +222,33 @@ export function createRegistry(dbPath: string, source: string, proxy = false) {
           const probe = retryAt > 0 && !draining;
           if (probe) probing = true;
           let tunnelFailed = false;
+          let checked = false;
           try {
-            resolve(await executor(run));
+            const output = await executor((cookies) =>
+              run(cookies, (classification) => {
+                tunnelFailed = classification === 'proxy_connection_failed';
+              }),
+            );
+            checked = true;
+            resolve(output);
           } catch (error) {
-            tunnelFailed =
-              proxy &&
-              error instanceof Error &&
-              error.message.endsWith(': proxy_connection_failed');
-            if (tunnelFailed && (!retryAt || probe)) {
-              retryAt = Date.now() + delay;
-              delay = Math.min(60000, delay * 2);
+            if (error instanceof Error) {
+              tunnelFailed ||= error.message.endsWith(': proxy_connection_failed');
+              // A remote rejection proves connectivity; a local launch error does not.
+              checked =
+                /: (video_unavailable|format_unavailable|authentication_required|rate_limited)$/.test(
+                  error.message,
+                );
             }
             reject(error);
           } finally {
-            if (probe) {
-              probing = false;
-              if (!tunnelFailed) {
-                retryAt = 0;
-                delay = 5000;
-              }
+            if (probe) probing = false;
+            if (proxy && tunnelFailed && (!retryAt || probe)) {
+              delay = delay ? Math.min(60000, delay * 2) : 5000;
+              retryAt = Date.now() + delay;
+            } else if (probe) {
+              if (checked) delay = 0;
+              retryAt = checked ? 0 : Date.now() + delay;
             }
             running.delete(slot);
             dispatch();

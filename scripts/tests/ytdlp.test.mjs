@@ -47,6 +47,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
       check('--playlist-items', '2:15');
       if (!args.includes('--dump-single-json') || !args.includes('--ignore-errors')) process.exit(9);
       if (args.at(-1).includes('@large')) process.stdout.write(' '.repeat(32 * 1024 ** 2));
+      if (args.at(-1).includes('@offline')) console.error('ProxyError: ' + process.env.YTDLP_PROXY);
       console.log(JSON.stringify({channel_id:'channel',entries:[
         null, {id:'abcdefghijk',title:'Title',upload_date:'20260401',duration:45},
         {id:'abcdefghijl',webpage_url:'https://www.youtube.com/shorts/abcdefghijl'}
@@ -67,9 +68,8 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   `,
     { mode: 0o755 },
   );
-  const { crawlChannel, downloadVideo, downloadAudio, fetchChapters, fetchMeta } = await import(
-    '../../src/infrastructure/ytdlp.ts'
-  );
+  const { crawlChannel, downloadVideo, downloadAudio, fetchChapters, fetchMeta, canStartYtdlp } =
+    await import('../../src/infrastructure/ytdlp.ts');
   assert.deepEqual(await crawlChannel('https://www.youtube.com/@example', 2, 15), {
     channelYoutubeId: 'channel',
     entries: [{ youtubeId: 'abcdefghijk', title: 'Title', date: '2026-04-01', duration: 45 }],
@@ -103,6 +103,16 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   const [message] = warn.mock.calls[0].arguments;
   assert.match(message, /^yt-dlp large stdout: 33554\d{3} bytes \(limit 268435456\)$/);
 
+  assert.equal(canStartYtdlp(), true);
+  for (const delay of [5000, 10000]) {
+    const partial = await crawlChannel('https://www.youtube.com/@offline', 2, 15);
+    assert.equal(partial.entries[0].youtubeId, 'abcdefghijk');
+    assert.equal(canStartYtdlp(), false);
+    now += delay - 1;
+    assert.equal(canStartYtdlp(), false);
+    now++;
+    assert.equal(canStartYtdlp(), true);
+  }
   const statuses = [];
   const path = process.env.PATH;
   try {
@@ -123,6 +133,44 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   } finally {
     process.env.PATH = path;
   }
+  // ENOENT cannot establish that the tunnel recovered. Retain the 10s delay.
+  now += 9999;
+  assert.equal(canStartYtdlp(), false);
+  now++;
+  assert.equal(await downloadVideo('abcdefghijk', dir), 42);
+  assert.equal(canStartYtdlp(), true);
+});
+
+test('cookie preparation failure keeps the probe cooldown until a real check', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-probe-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = join(dir, 'seed');
+  await writeFile(seed, jar('initial'));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const registry = createRegistry(join(dir, 'db'), seed, true);
+  const offline = () =>
+    registry.execute('catalog', async () => {
+      throw new Error('yt-dlp exited with code 1: proxy_connection_failed');
+    });
+  await assert.rejects(offline(), /proxy_connection_failed/);
+  now += 5000;
+  await unlink(seed);
+  await unlink(join(dir, 'ytdlp-cookies', 'catalog.txt'));
+  await assert.rejects(
+    registry.execute('catalog', () => assert.fail('must not spawn')),
+    /cookies unavailable/,
+  );
+  await writeFile(seed, jar('restored'));
+  now += 4999;
+  assert.equal(registry.canStart(), false);
+  now++;
+  await assert.rejects(offline(), /proxy_connection_failed/);
+  now += 9999;
+  assert.equal(registry.canStart(), false);
+  now++;
+  assert.equal(await registry.execute('media-1', async () => 'ok'), 'ok');
+  assert.equal(registry.canStart(), true);
 });
 
 test('executors serialize per slot, persist separate updates and rotate from a read-only seed', async (t) => {
