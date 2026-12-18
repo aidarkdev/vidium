@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { processDownload } from '../../src/downloader/processor.ts';
-import { createExecutor } from '../../src/infrastructure/ytdlp-executor.ts';
+import { createExecutor, createRegistry } from '../../src/infrastructure/ytdlp-executor.ts';
 import { runProcess } from '../../src/infrastructure/process.ts';
 
 function jar(value) {
@@ -258,4 +258,91 @@ test('disabled cookies require no state directory', async (t) => {
   const execute = createExecutor('catalog', join(dir, 'db'), '');
   await execute(async (path) => assert.equal(path, undefined));
   assert.deepEqual(await readdir(dir), []);
+});
+
+test('worker registry bounds live children, bypasses busy IDs and drains FIFO at limit one', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-registry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = join(dir, 'seed');
+  await writeFile(seed, jar('seed'));
+  const registry = createRegistry(join(dir, 'db'), seed);
+  const starts = [];
+  const binary = join(dir, 'yt-dlp');
+  await writeFile(
+    binary,
+    `#!${process.execPath}
+    const fs = require('node:fs');
+    const dir = require('node:path').dirname(process.argv[1]);
+    const token = dir+'/'+process.pid+'.live';
+    fs.writeFileSync(token,process.argv[2]);
+    const timer = setInterval(()=>{
+      if(!fs.existsSync(dir+'/go')) return;
+      fs.unlinkSync(token);
+      clearInterval(timer);
+      console.log(process.argv[2]);
+    },10);`,
+    { mode: 0o700 },
+  );
+  const start = (slot) =>
+    registry.execute(slot, (path) => {
+      starts.push(slot);
+      return runProcess(binary, [path], { timeoutMs: 5000, maxStdoutBytes: 1024 });
+    });
+  const calls = ['media-1', 'media-1', 'catalog', 'media-2', 'media-3'].map(start);
+  const end = Date.now() + 3000;
+  while ((await readdir(dir)).filter((name) => name.endsWith('.live')).length !== 2) {
+    assert.ok(Date.now() < end);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(starts, ['media-1', 'catalog']);
+  registry.setLimit(1);
+  await writeFile(join(dir, 'go'), '');
+  const paths = await Promise.all(calls);
+  assert.deepEqual(starts, ['media-1', 'catalog', 'media-1', 'media-2', 'media-3']);
+  assert.equal(new Set(paths).size, 4);
+  await assert.rejects(
+    registry.execute('catalog', () =>
+      runProcess(join(dir, 'absent'), [], { timeoutMs: 500, maxStdoutBytes: 10 }),
+    ),
+    /ENOENT/,
+  );
+  await assert.rejects(
+    registry.execute('media-1', () =>
+      runProcess(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+        timeoutMs: 100,
+        maxStdoutBytes: 10,
+      }),
+    ),
+    /timed out/,
+  );
+  assert.equal(await start('catalog'), paths[2]);
+});
+
+test('simultaneous initialization skips all busy donors and finds a dormant media-3 after restart', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-donors-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = join(dir, 'seed');
+  const db = join(dir, 'db');
+  await writeFile(seed, jar('seed'));
+  const registry = createRegistry(db, seed);
+  registry.setLimit(4);
+  await registry.execute('media-3', (path) => writeFile(path, jar('fresh')));
+  await unlink(seed);
+  const restarted = createRegistry(db, seed);
+  restarted.setLimit(4);
+  const read = (path) => readFile(path, 'utf8');
+  const slots = ['catalog', 'media-1', 'media-2'];
+  assert.deepEqual(
+    await Promise.all(slots.map((slot) => restarted.execute(slot, read))),
+    slots.map(() => jar('fresh')),
+  );
+  await unlink(join(dir, 'ytdlp-cookies', 'media-2.txt'));
+  const gate = Promise.withResolvers();
+  const busy = ['catalog', 'media-1', 'media-3'].map((slot) =>
+    restarted.execute(slot, () => gate.promise),
+  );
+  await assert.rejects(restarted.execute('media-2', read), /cookies unavailable/);
+  gate.resolve();
+  await Promise.all(busy);
+  assert.equal(await restarted.execute('media-2', read), jar('fresh'));
 });

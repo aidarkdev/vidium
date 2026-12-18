@@ -11,7 +11,10 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-type Slot = 'catalog' | 'media-1';
+export const mediaSlots = ['media-1', 'media-2', 'media-3'] as const;
+export type MediaSlot = (typeof mediaSlots)[number];
+type Slot = 'catalog' | MediaSlot;
+const slots: Slot[] = ['catalog', ...mediaSlots];
 
 // Bound synchronous reads on the worker's event loop, even for a misconfigured path.
 const maxCookieBytes = 8 * 1024 ** 2;
@@ -115,10 +118,15 @@ function prepare(slot: Slot, dbPath: string, source: string) {
   const generation = seed ? createHash('sha256').update(seed).digest('hex') : previous;
   if (!generation) throw new Error('no cookie generation');
   if (generation !== previous) replace(marker, generation);
-  const peer = join(dir, slot === 'catalog' ? 'media-1.txt' : 'catalog.txt');
   const stamp = `${path}.sha256`;
   if (!currentJar(path, generation)) {
-    const replacement = idleJar(peer, generation) ?? seed;
+    let replacement;
+    for (const peer of slots) {
+      if (peer === slot) continue;
+      replacement = idleJar(join(dir, `${peer}.txt`), generation);
+      if (replacement) break;
+    }
+    replacement ??= seed;
     if (!replacement) throw new Error('no usable cookies');
     replace(path, replacement);
     replace(stamp, fingerprint(generation, replacement));
@@ -162,5 +170,53 @@ export function createExecutor(slot: Slot, dbPath: string, source: string) {
       () => {},
     );
     return result;
+  };
+}
+
+/** FIFO among runnable calls. A second call on a busy ID consumes no capacity. */
+export function createRegistry(dbPath: string, source: string) {
+  type Run = (cookies?: string) => Promise<string>;
+  const executors = new Map<Slot, ReturnType<typeof createExecutor>>();
+  const running = new Set<Slot>();
+  const waiting: { slot: Slot; start: () => void }[] = [];
+  let limit = 2;
+
+  function dispatch() {
+    while (running.size < limit) {
+      const index = waiting.findIndex(({ slot }) => !running.has(slot));
+      if (index < 0) return;
+      const [next] = waiting.splice(index, 1);
+      running.add(next.slot);
+      next.start();
+    }
+  }
+
+  function execute(slot: Slot, run: Run) {
+    let executor = executors.get(slot);
+    if (!executor) {
+      executor = createExecutor(slot, dbPath, source);
+      executors.set(slot, executor);
+    }
+    return new Promise<string>((resolve, reject) => {
+      waiting.push({
+        slot,
+        start() {
+          executor(run)
+            .then(resolve, reject)
+            .finally(() => {
+              running.delete(slot);
+              dispatch();
+            });
+        },
+      });
+      dispatch();
+    });
+  }
+  return {
+    execute,
+    setLimit(value: number) {
+      limit = value;
+      dispatch();
+    },
   };
 }

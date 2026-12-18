@@ -8,7 +8,7 @@
 import { config } from '../config.ts';
 import { isValidVideoId, parseDate } from '../lib/validation.ts';
 import { runProcess } from './process.ts';
-import { createExecutor } from './ytdlp-executor.ts';
+import { createRegistry, type MediaSlot } from './ytdlp-executor.ts';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -48,8 +48,8 @@ export interface CrawlResult {
 // ── Internal ──────────────────────────────────────────────────────────────────
 
 const source = process.env.YTDLP_COOKIES ?? '';
-const catalog = createExecutor('catalog', config.DB_PATH, source);
-const media = createExecutor('media-1', config.DB_PATH, source);
+const registry = createRegistry(config.DB_PATH, source);
+export const setYtdlpLimit = registry.setLimit;
 
 function baseArgs(cookies?: string): string[] {
   const args: string[] = ['--ignore-config', '--js-runtimes', `node:${process.execPath}`];
@@ -109,8 +109,8 @@ function classifyStderr(tail: string): string {
   return 'unknown_error';
 }
 
-function run(execute: typeof catalog, args: string[], limits: typeof download | typeof crawl) {
-  return execute((cookies) =>
+function run(slot: 'catalog' | MediaSlot, args: string[], limits: typeof download | typeof crawl) {
+  return registry.execute(slot, (cookies) =>
     runProcess('yt-dlp', [...baseArgs(cookies), ...args], { ...limits, classifyStderr }),
   );
 }
@@ -152,10 +152,14 @@ function parseChapters(data: { chapters?: unknown }): Chapter[] {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /** Download video as MP4 ≤360p into destDir. Returns duration in seconds. */
-export async function downloadVideo(youtubeId: string, destDir: string): Promise<number> {
+export async function downloadVideo(
+  youtubeId: string,
+  destDir: string,
+  slot: MediaSlot = 'media-1',
+): Promise<number> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
   const out = await run(
-    media,
+    slot,
     [
       '-f',
       '18/best[ext=mp4][height<=360]',
@@ -176,10 +180,14 @@ export async function downloadVideo(youtubeId: string, destDir: string): Promise
 }
 
 /** Download audio as M4A AAC into destDir. Returns duration in seconds. */
-export async function downloadAudio(youtubeId: string, destDir: string): Promise<number> {
+export async function downloadAudio(
+  youtubeId: string,
+  destDir: string,
+  slot: MediaSlot = 'media-1',
+): Promise<number> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
   const out = await run(
-    media,
+    slot,
     [
       '-f',
       '140/bestaudio[ext=m4a]',
@@ -201,7 +209,7 @@ export async function downloadAudio(youtubeId: string, destDir: string): Promise
 export async function fetchMeta(youtubeId: string): Promise<VideoMeta> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
   const raw = await run(
-    catalog,
+    'catalog',
     [
       '--dump-single-json',
       '--no-playlist',
@@ -221,10 +229,13 @@ export async function fetchMeta(youtubeId: string): Promise<VideoMeta> {
 }
 
 /** Fetch YouTube chapters for a single video without downloading media. */
-export async function fetchChapters(youtubeId: string): Promise<Chapter[]> {
+export async function fetchChapters(
+  youtubeId: string,
+  slot: MediaSlot = 'media-1',
+): Promise<Chapter[]> {
   if (!isValidVideoId(youtubeId)) throw new Error(`invalid video ID: ${youtubeId}`);
   const raw = await run(
-    media,
+    slot,
     [
       ...youtubeLangArgs(),
       '--dump-single-json',
@@ -251,7 +262,7 @@ export async function crawlChannel(
   const url = hasTab ? stripped : `${stripped}/videos`;
 
   const raw = await run(
-    catalog,
+    'catalog',
     [
       '--skip-download',
       '--ignore-errors',
