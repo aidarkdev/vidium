@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { processDownload } from '../../src/downloader/processor.ts';
-import { createExecutor, createRegistry } from '../../src/infrastructure/ytdlp-executor.ts';
 import { runProcess } from '../../src/infrastructure/process.ts';
+import { createExecutor, createRegistry } from '../../src/infrastructure/ytdlp-executor.ts';
 
 function jar(value) {
   return `# Netscape HTTP Cookie File\n# test\n\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tSID\t${value}\n`;
@@ -129,7 +129,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
       ),
       { message: 'yt-dlp process error: ENOENT' },
     );
-    assert.deepEqual(statuses, ['downloading', 'none']);
+    assert.deepEqual(statuses, ['downloading']);
   } finally {
     process.env.PATH = path;
   }

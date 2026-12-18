@@ -283,6 +283,22 @@ test('audio success transitions downloading to ready and ignores a non-positive 
   assert.deepEqual(fake.calls.complete, [2]);
 });
 
+test('conflicting SQLite and JSON resource keys fail without updating either video', async (t) => {
+  t.after(() => db.exec('DELETE FROM jobs; DELETE FROM videos'));
+  db.exec(`INSERT INTO videos(uid,youtube_id,video_status) VALUES
+    ('first','conflict001','downloading'), ('last','conflict002','downloading');
+    INSERT INTO jobs(type,payload) VALUES
+    ('download_video','{"youtubeId":"conflict001","youtubeId":"conflict002"}')`);
+  const fake = createFakeDependencies({ ...queue });
+  await createWorkerRuntime(fake.dependencies).runNextJob('media');
+  assert.equal(queue.getRecentJobs()[0].error, 'invalid video ID');
+  assert.deepEqual(fake.calls.downloadVideo, []);
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS n FROM videos WHERE video_status='downloading'").get().n,
+    2,
+  );
+});
+
 test('a download marked during execution finishes its attempt but cannot retry', async (t) => {
   const youtubeId = 'short000011';
   t.after(() => {
@@ -297,6 +313,7 @@ test('a download marked during execution finishes its attempt but cannot retry',
   const download = deferred();
   const fake = createFakeDependencies({
     ...queue,
+    setVideoStatus,
     downloadVideo: () => download.promise,
   });
   queue.enqueue('download_video', { youtubeId });
@@ -311,6 +328,10 @@ test('a download marked during execution finishes its attempt but cannot retry',
   assert.equal(failed.status, 'failed');
   assert.equal(failed.attempts, 1);
   assert.equal(failed.error, 'interrupted');
+  assert.equal(
+    db.prepare('SELECT video_status FROM videos WHERE youtube_id=?').get(youtubeId).video_status,
+    'downloading',
+  );
 });
 
 test('startup cancels restored Shorts before taking jobs even when cleaner is off', async (t) => {
@@ -470,7 +491,7 @@ test('a failed Shorts feed does not prevent cleanup of previously marked IDs', a
 });
 
 for (const kind of ['video', 'audio']) {
-  test(`${kind} failure resets its status and reaches queue fail`, async () => {
+  test(`${kind} failure leaves the status decision to the queue`, async () => {
     const type = `download_${kind}`;
     const fake = createFakeDependencies({
       async downloadVideo() {
@@ -486,10 +507,7 @@ for (const kind of ['video', 'audio']) {
     await createWorkerRuntime(fake.dependencies).runNextJob('media');
 
     const statusCalls = kind === 'video' ? fake.calls.videoStatus : fake.calls.audioStatus;
-    assert.deepEqual(statusCalls, [
-      { youtubeId, status: 'downloading' },
-      { youtubeId, status: 'none' },
-    ]);
+    assert.deepEqual(statusCalls, [{ youtubeId, status: 'downloading' }]);
     assert.deepEqual(fake.calls.fail, [{ id: 3, error: 'download failed' }]);
     assert.deepEqual(fake.calls.complete, []);
   });

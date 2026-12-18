@@ -1439,14 +1439,16 @@ browserTest('queued video and audio can be promoted until downloading starts', a
 });
 
 browserTest(
-  'feed polling patches backing cards and replaces only the affected card',
+  'feed polling follows retries to ready and replaces only the affected card',
   async (page) => {
     await page.clock.install({ time: new Date('2026-08-16T12:00:00Z') });
+    const statuses = ['downloading', 'queued', 'downloading', 'ready'];
+    let poll = 0;
     await page.route('**/api/status?*', (route) =>
       route.fulfill({
         status: 200,
         json: {
-          [UID_ONE]: { video: 'ready', audio: 'none' },
+          [UID_ONE]: { video: statuses[poll++], audio: 'none' },
         },
       }),
     );
@@ -1463,11 +1465,15 @@ browserTest(
       window.__firstCard = document.querySelector(`[data-id="${'video_uid_0000001'}"]`);
       window.__secondCard = document.querySelector(`[data-id="${'video_uid_0000002'}"]`);
     });
-    await page.clock.runFor(0);
-    await page.waitForFunction(
-      () =>
-        window.__VIDIUM_TEST__.instances['feed-card-pager'].state.cards[0].videoStatus === 'ready',
-    );
+    for (const [index, status] of statuses.entries()) {
+      await page.clock.runFor(index === 0 ? 0 : 5000);
+      await page.waitForFunction(
+        (expected) =>
+          window.__VIDIUM_TEST__.instances['feed-card-pager'].state.cards[0].videoStatus ===
+          expected,
+        status,
+      );
+    }
     const result = await page.evaluate(() => ({
       firstReplaced: window.__firstCard !== document.querySelector('[data-id="video_uid_0000001"]'),
       secondPreserved:

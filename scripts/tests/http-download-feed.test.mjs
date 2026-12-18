@@ -1,11 +1,66 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createHttpHarness } from './http-test-helpers.mjs';
 
 const h = await createHttpHarness('download-feed');
+const { createWorkerRuntime } = await import('../../src/worker.ts');
+const queue = await import('../../src/queue/repository.ts');
+const mutations = await import('../../src/lib/video-mutations.ts');
 
 test.beforeEach(() => h.cleanDatabase());
 test.after(async () => h.close());
+
+for (const kind of ['video', 'audio']) {
+  test(`${kind} retry stays visible to guest polling until publication`, async () => {
+    const channel = h.seedChannel({ name: `retry-${kind}`, guestVisible: true });
+    const other = kind === 'video' ? 'audio' : 'video';
+    const { youtubeId, uid } = h.seedVideo({ channelId: channel.id, [`${other}Status`]: 'ready' });
+    queue.requestMedia(youtubeId, kind);
+    let attempts = 0;
+    const download = async (id, dir) => {
+      if (++attempts === 1) throw new Error('temporary');
+      await writeFile(`${dir}/${id}.${kind === 'video' ? 'mp4' : 'm4a'}`, 'media');
+      return 0;
+    };
+    const worker = createWorkerRuntime({
+      ...queue,
+      ...mutations,
+      mediaDir: h.mediaDirectory,
+      readLimits: () => ({ media_slots: 1, ytdlp_limit: 1 }),
+      setYtdlpLimit() {},
+      canStartYtdlp: () => true,
+      downloadVideo: download,
+      downloadAudio: download,
+      async remuxAudio() {},
+      async fetchChapters() {
+        throw new Error('chapters unavailable');
+      },
+      error() {},
+    });
+    for (const [attempt, status, media] of [
+      [1, 'pending', 'queued'],
+      [2, 'done', 'ready'],
+    ]) {
+      assert.equal(await worker.runNextJob('media'), true);
+      const job = h.db.prepare('SELECT status, attempts FROM jobs').get();
+      const row = h.db
+        .prepare('SELECT video_status, audio_status FROM videos WHERE uid=?')
+        .get(uid);
+      const api = await h.readJson(await h.noOrigin(`/api/status?ids=${uid}`), 200);
+      assert.deepEqual(
+        { ...job, ...row, api },
+        {
+          status,
+          attempts: attempt,
+          [`${kind}_status`]: media,
+          [`${other}_status`]: 'ready',
+          api: { [uid]: { [kind]: media, [other]: 'ready' } },
+        },
+      );
+    }
+  });
+}
 
 test('marked Shorts are absent from feeds and direct access for guests and users', async () => {
   const channel = h.seedChannel({ name: 'public-shorts', guestVisible: true });
