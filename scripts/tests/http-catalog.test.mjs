@@ -3,18 +3,22 @@ import test from 'node:test';
 import { createHttpHarness } from './http-test-helpers.mjs';
 
 const h = await createHttpHarness('catalog');
-const { addVideo } = await import('../../src/catalog/add-video.ts');
+const { createWorkerRuntime } = await import('../../src/worker.ts');
 const { ingestVideos } = await import('../../src/catalog/ingestion.ts');
 const { runChannelCrawl } = await import('../../src/catalog/crawler.ts');
 const { pollRss } = await import('../../src/catalog/rss-reader.ts');
 const channels = await import('../../src/lib/channel.ts');
 const videos = await import('../../src/lib/video-mutations.ts');
-const { enqueue } = await import('../../src/queue/repository.ts');
+const queue = await import('../../src/queue/repository.ts');
+const { enqueue } = queue;
 
 test.beforeEach(() => h.cleanDatabase());
 test.after(() => h.close());
 
 const dependencies = { ...channels, ...videos, enqueue, crawlInitial: 5 };
+function metadataWorker(fetchMeta) {
+  return createWorkerRuntime({ ...dependencies, ...queue, fetchMeta, error() {} });
+}
 
 function jobs() {
   return h.db
@@ -26,24 +30,26 @@ function jobs() {
 test('manual, crawler and RSS share registration and only queue newly inserted IDs', async () => {
   const admin = h.seedUser({ role: 'admin' });
   const cookie = h.sessionCookie(admin).header;
-  async function postVideo(youtubeId) {
+  async function postVideo(youtubeId, expected = 200) {
     const response = await h.sameOrigin('/api/video', {
       method: 'POST',
       cookie,
       json: { url: `https://youtu.be/${youtubeId}` },
     });
-    return h.readJson(response, 200);
+    return h.readJson(response, expected);
   }
 
   const channel = h.seedChannel();
   const manual = { youtubeId: 'manual00001', title: 'Manual', date: '2026-01-01' };
   const crawled = { ...manual, youtubeId: 'crawl000001' };
   const rss = { ...manual, youtubeId: 'rss00000001' };
-  assert.deepEqual(await postVideo(manual.youtubeId), {
+  assert.deepEqual(await postVideo(manual.youtubeId, 202), {
     ok: true,
-    status: 'added',
+    status: 'queued',
+    jobId: 1,
     youtubeId: manual.youtubeId,
   });
+  await metadataWorker(async () => manual).runNextJob();
   channels.setChannelAutoDownload(channel.id, 'video', true);
   await runChannelCrawl(
     {
@@ -69,6 +75,7 @@ test('manual, crawler and RSS share registration and only queue newly inserted I
   await pollRss(reader, () => false);
   assert.deepEqual(await postVideo(rss.youtubeId), { ok: true, status: 'exists' });
   assert.deepEqual(jobs(), [
+    ['fetch_metadata', manual.youtubeId],
     ['download_thumbnail', manual.youtubeId],
     ['download_thumbnail', crawled.youtubeId],
     ['download_video', crawled.youtubeId],
@@ -129,9 +136,82 @@ test('manual addition reports exists if RSS inserts the video during metadata lo
   const { id } = h.seedChannel();
   const entry = { youtubeId: 'race0000001', title: 'RSS', date: '2026-01-01' };
   channels.updateChannelYoutubeId(id, 'UC1234567890123456789012');
-  const pending = addVideo(entry.youtubeId);
+  const { jobId } = queue.requestMetadata(entry.youtubeId);
+  const lookup = Promise.withResolvers();
+  const pending = metadataWorker(() => lookup.promise).runNextJob();
+  assert.equal(h.db.isTransaction, false);
+  assert.deepEqual(queue.metadataStatus(jobId), { status: 'processing' });
+  assert.equal(queue.requestMetadata(entry.youtubeId).jobId, jobId);
   await pollRss({ ...dependencies, fetchFeed: async () => [entry] }, () => false);
-  assert.equal(await pending, 'exists');
-  assert.deepEqual(jobs(), [['download_thumbnail', entry.youtubeId]]);
+  lookup.resolve({ ...entry, title: 'Manual' });
+  await pending;
+  assert.deepEqual(queue.metadataStatus(jobId), { status: 'done', result: 'exists' });
+  assert.deepEqual(jobs(), [
+    ['fetch_metadata', entry.youtubeId],
+    ['download_thumbnail', entry.youtubeId],
+  ]);
   assert.equal(h.db.prepare('SELECT channel_id FROM videos').get().channel_id, id);
+});
+
+test('manual registration and thumbnail roll back if completion fails, then retry once', async () => {
+  const youtubeId = 'manual00002';
+  const { jobId } = queue.requestMetadata(youtubeId);
+  const worker = metadataWorker(async () => ({ youtubeId, title: 'Test', date: '' }));
+  h.db.exec(`CREATE TEMP TRIGGER fail_finish BEFORE UPDATE OF result ON jobs
+    BEGIN SELECT RAISE(ABORT,'failure with private data'); END`);
+  try {
+    await worker.runNextJob();
+    assert.equal(videos.videoExists(youtubeId), false);
+    assert.deepEqual(jobs(), [['fetch_metadata', youtubeId]]);
+    assert.equal(queue.getJobAdminById(jobId).error, 'metadata_failed');
+  } finally {
+    h.db.exec('DROP TRIGGER fail_finish');
+  }
+  await worker.runNextJob();
+  assert.deepEqual(queue.metadataStatus(jobId), { status: 'done', result: 'added' });
+  assert.equal(queue.getJobAdminById(jobId).error, '');
+  assert.deepEqual(jobs(), [
+    ['fetch_metadata', youtubeId],
+    ['download_thumbnail', youtubeId],
+  ]);
+});
+
+test('concurrent POSTs share a priority job, status is admin-only and scoped to metadata', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const user = h.sessionCookie(h.seedUser()).header;
+  const youtubeId = 'manual00003';
+  const send = async () =>
+    h.readJson(
+      await h.sameOrigin('/api/video', {
+        method: 'POST',
+        cookie,
+        json: { url: `https://youtu.be/${youtubeId}` },
+      }),
+      202,
+    );
+  const [a, b] = await Promise.all([send(), send()]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(jobs(), [['fetch_metadata', youtubeId]]);
+  assert.equal(h.db.prepare('SELECT priority FROM jobs').get().priority, 10);
+  const path = `/api/admin/video/job/${a.jobId}`;
+  await h.readJson(await h.noOrigin(path), 401);
+  await h.readJson(await h.noOrigin(path, { cookie: user }), 403);
+  await h.readJson(await h.noOrigin(`${path}x`, { cookie }), 400);
+  const other = h.seedJob({ youtubeId, type: 'download_audio' });
+  await h.readJson(await h.noOrigin(`/api/admin/video/job/${other.id}`, { cookie }), 404);
+  assert.deepEqual(await h.readJson(await h.noOrigin(path, { cookie }), 200), {
+    ok: true,
+    status: 'pending',
+  });
+  h.seedVideo({ channelId: 1, youtubeId });
+  let fetched = false;
+  await metadataWorker(async () => {
+    fetched = true;
+  }).runNextJob();
+  assert.equal(fetched, false);
+  assert.deepEqual(await h.readJson(await h.noOrigin(path, { cookie }), 200), {
+    ok: true,
+    status: 'done',
+    result: 'exists',
+  });
 });

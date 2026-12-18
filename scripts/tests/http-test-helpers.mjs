@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 const HASH_PLACEHOLDER = `${'00'.repeat(16)}:${'00'.repeat(64)}`;
 
-export async function createHttpHarness(name) {
+export async function createHttpHarness(name, env = {}) {
   const temporaryDirectory = await mkdtemp(join(tmpdir(), `vidium-http-${name}-`));
   const mediaDirectory = join(temporaryDirectory, 'media');
   const fakeBinDirectory = join(temporaryDirectory, 'bin');
@@ -52,6 +52,7 @@ printf '%s\n' '{"id":"goodmeta001","title":"Fake metadata title","upload_date":"
     DEFAULT_LANG: 'en',
     ASSET_MANIFEST_PATH: join(temporaryDirectory, 'missing-asset-manifest.json'),
     PATH: `${fakeBinDirectory}:${process.env.PATH ?? ''}`,
+    ...env,
   });
 
   const [{ db }, auth, sessions, serverModule] = await Promise.all([

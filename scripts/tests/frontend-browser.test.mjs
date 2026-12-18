@@ -993,13 +993,16 @@ browserTest(
     await page.route('**/api/video', async (route) => {
       const { url } = route.request().postDataJSON();
       if (url.endsWith('/added')) {
-        await route.fulfill({ status: 200, json: { ok: true, status: 'added' } });
+        await route.fulfill({ status: 202, json: { ok: true, status: 'queued', jobId: 42 } });
       } else if (url.endsWith('/exists')) {
         await route.fulfill({ status: 200, json: { ok: true, status: 'exists' } });
       } else {
         await route.fulfill({ status: 500, json: { ok: false } });
       }
     });
+    await page.route('**/api/admin/video/job/42', (route) =>
+      route.fulfill({ json: { ok: true, status: 'done', result: 'added' } }),
+    );
     await mountRealPart(page, {
       partName: 'nav-controls',
       id: 'nav-controls',
@@ -1044,20 +1047,116 @@ browserTest(
       () => window.__VIDIUM_TEST__.instances['nav-controls'].state.videoMsg === 'Video added',
     );
     assert.equal(await videoForm.locator('[name="url"]').inputValue(), '');
-
-    await page.locator('[data-ref="videoDetails"] > summary').click();
+    assert.equal(await page.locator('[data-ref="videoMsg"]').isVisible(), true);
     await videoForm.locator('[name="url"]').fill('https://example.test/exists');
     await videoForm.evaluate((node) => node.requestSubmit());
     await page.waitForFunction(
       () => window.__VIDIUM_TEST__.instances['nav-controls'].state.videoMsg === 'Video exists',
     );
 
-    await page.locator('[data-ref="videoDetails"] > summary').click();
     await videoForm.locator('[name="url"]').fill('https://example.test/error');
     await videoForm.evaluate((node) => node.requestSubmit());
     await page.waitForFunction(
       () => window.__VIDIUM_TEST__.instances['nav-controls'].state.videoMsg === 'Video error',
     );
+  },
+);
+
+async function queuedVideoForm(page) {
+  await page.clock.install({ time: new Date('2026-08-16T12:00:00Z') });
+  await page.route('**/api/video', (route) =>
+    route.fulfill({ status: 202, json: { ok: true, status: 'queued', jobId: 42 } }),
+  );
+  await mountRealPart(page, { partName: 'nav-controls', id: 'nav-controls', state: navState() });
+  await page.locator('[data-ref="summary"]').click();
+  await page.locator('[data-ref="videoDetails"] > summary').click();
+  const form = page.locator('[data-action="add-video"]');
+  await form.locator('input').fill('https://youtu.be/abcdefghijk');
+  return async () => {
+    await form.evaluate((node) => node.requestSubmit());
+    await page.getByText(navState().videoQueued).waitFor();
+    assert.equal(await form.locator('button').isDisabled(), true);
+  };
+}
+
+browserTest(
+  'video polling handles processing, retry, exists, failure and removed jobs',
+  async (page) => {
+    const state = navState();
+    const responses = [
+      { status: 'processing' },
+      { status: 'pending' },
+      { status: 'done', result: 'exists' },
+      { status: 'failed', error: 'metadata_failed' },
+      null,
+    ];
+    let polls = 0;
+    await page.route('**/api/admin/video/job/42', (route) => {
+      const job = responses[polls++];
+      return route.fulfill({
+        status: job ? 200 : 404,
+        json: job ? { ok: true, ...job } : { error: 'not found' },
+      });
+    });
+    const send = await queuedVideoForm(page);
+    await send();
+    for (const message of [
+      state.videoProcessing,
+      state.videoQueued,
+      state.videoExists,
+      state.videoFailed,
+      state.videoMissing,
+    ]) {
+      await page.clock.runFor(2000);
+      await page.getByText(message).waitFor();
+      if ([state.videoProcessing, state.videoQueued].includes(message)) continue;
+      assert.equal(await page.locator('[data-ref="videoSubmit"]').isEnabled(), true);
+      const count = polls;
+      await page.clock.runFor(6000);
+      assert.equal(polls, count);
+      if (message !== state.videoMissing) await send();
+    }
+    assert.equal(polls, 5);
+  },
+);
+
+browserTest(
+  'closing video controls, pagehide and destroy cancel timers and in-flight polling',
+  async (page) => {
+    const send = await queuedVideoForm(page);
+    await page.evaluate(() => {
+      const original = window.fetch;
+      window.polls = [];
+      window.fetch = (url, opts) => {
+        if (!String(url).includes('/api/admin/video/job/')) return original(url, opts);
+        return new Promise((resolve) => window.polls.push({ signal: opts.signal, resolve }));
+      };
+    });
+    await send();
+    await page.locator('[data-ref="videoDetails"] > summary').click();
+    await page.clock.runFor(5000);
+    assert.equal(await page.evaluate(() => window.polls.length), 0);
+    await page.locator('[data-ref="videoDetails"] > summary').click();
+    await send();
+    await page.clock.runFor(6000);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => window.polls.map((p) => p.signal.aborted)), [true]);
+    await page.locator('[data-ref="summary"]').click();
+    await send();
+    await page.evaluate(() =>
+      window.polls[0].resolve(Response.json({ ok: true, status: 'done', result: 'added' })),
+    );
+    assert.equal((await partState(page, 'nav-controls')).videoPending, true);
+    await page.clock.runFor(2000);
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await send();
+    await page.clock.runFor(2000);
+    await destroyPart(page, 'nav-controls');
+    assert.deepEqual(await page.evaluate(() => window.polls.map((p) => p.signal.aborted)), [
+      true,
+      true,
+      true,
+    ]);
   },
 );
 

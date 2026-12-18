@@ -45,14 +45,15 @@ function addVideoHtml(state) {
     <div class="add-channel-panel">
       <form class="add-channel-form" data-action="add-video">
         <input
+          data-ref="videoUrl"
           name="url"
           type="url"
           required
           placeholder="${htmlEscape(state.addVideoPlaceholder)}"
         >
-        <button type="submit">${htmlEscape(state.addVideoLabel)}</button>
+        <button type="submit" data-ref="videoSubmit">${htmlEscape(state.addVideoLabel)}</button>
       </form>
-      <div class="${fieldClass(state.videoMsgStatus)}" data-ref="videoMsg">
+      <div class="${fieldClass(state.videoMsgStatus)}" data-ref="videoMsg" role="status">
         ${htmlEscape(state.videoMsg)}
       </div>
     </div>

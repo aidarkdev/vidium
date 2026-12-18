@@ -2,7 +2,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { addChannel } from '../catalog/add-channel.ts';
-import { addVideo } from '../catalog/add-video.ts';
+import { metadataStatus, requestMetadata } from '../queue/repository.ts';
 import { checkCsrf, json, readBody, requireAdminApi } from '../lib/http.ts';
 import { setUserRole, type UserRole } from '../lib/auth/auth.ts';
 import { deleteJobById, deleteMedia, resetMedia } from '../queue/admin.ts';
@@ -78,16 +78,26 @@ export async function handleAddVideo(req: IncomingMessage, res: ServerResponse):
     return json(res, 400, { error: 'invalid json' });
   }
 
-  const match = (data.url ?? '').match(VIDEO_URL_RE);
+  const match = typeof data?.url === 'string' && data.url.match(VIDEO_URL_RE);
   if (!match) return json(res, 400, { error: 'invalid YouTube video URL' });
 
-  const youtubeId = match[1];
-  const status = await addVideo(youtubeId);
-  if (status === 'metadata_failed') {
-    return json(res, 502, { error: 'failed to fetch video metadata' });
+  const result = requestMetadata(match[1]);
+  json(res, result.status === 'queued' ? 202 : 200, { ok: true, ...result });
+}
+
+export function handleVideoJob(
+  req: IncomingMessage,
+  res: ServerResponse,
+  params: Record<string, string>,
+) {
+  if (!requireAdminApi(req, res)) return;
+  const id = Number(params.id);
+  if (!/^[1-9]\d*$/.test(params.id) || !Number.isSafeInteger(id)) {
+    return json(res, 400, { error: 'invalid job ID' });
   }
-  if (status === 'exists') return json(res, 200, { ok: true, status });
-  json(res, 200, { ok: true, status, youtubeId });
+  const job = metadataStatus(id);
+  if (!job) return json(res, 404, { error: 'not found' });
+  json(res, 200, { ok: true, ...job });
 }
 
 export async function handleSetChannelDisplayName(

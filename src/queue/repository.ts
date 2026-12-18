@@ -1,7 +1,7 @@
 import { db, immediate } from '../lib/db.ts';
-import { setAudioStatus, setVideoStatus } from '../lib/video-mutations.ts';
-import { active, groups, jobYoutubeId } from './schema.ts';
-import type { Job, JobAdminRow, JobType, RunnableType } from './types.ts';
+import { setAudioStatus, setVideoStatus, videoExists } from '../lib/video-mutations.ts';
+import { active, groups, jobYoutubeId, pendingWhere } from './schema.ts';
+import type { Job, JobAdminRow, JobType, BackgroundJobType, MetadataResult } from './types.ts';
 
 const MAX_ATTEMPTS = 3;
 const HIGH_START_LIMIT = 5;
@@ -32,7 +32,7 @@ type Group = keyof typeof groups;
 
 export function claimSql(group: Group, normalOnly: boolean): string {
   return `UPDATE jobs SET status = 'processing', attempts = attempts + 1 WHERE id = (
-    SELECT id FROM jobs WHERE status = 'pending' AND ${groups[group]}
+    SELECT id FROM jobs WHERE ${pendingWhere(groups[group])}
       ${normalOnly ? 'AND priority = 0' : ''}
       ORDER BY priority DESC, created_at, id LIMIT 1
   ) RETURNING id, type, payload, priority, (${markedDownload}) AS marked`;
@@ -41,6 +41,13 @@ export function claimSql(group: Group, normalOnly: boolean): string {
 const stmtComplete = db.prepare(`
   UPDATE jobs
   SET status = 'done'  WHERE id = ?
+`);
+const stmtMetadataStatus = db.prepare(`
+  SELECT status, result FROM jobs WHERE id = ? AND type = 'fetch_metadata'
+`);
+const stmtCompleteMetadata = db.prepare(`
+  UPDATE jobs SET status = 'done', result = ?, error = NULL
+  WHERE id = ? AND type = 'fetch_metadata' AND status = 'processing'
 `);
 
 const stmtFail = db.prepare(`
@@ -72,8 +79,32 @@ const stmtDiscardShort = db.prepare(`DELETE FROM jobs WHERE id = ? AND status = 
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-export function enqueue(type: RunnableType, payload: Record<string, unknown>): void {
+export function enqueue(type: BackgroundJobType, payload: Record<string, unknown>): void {
   stmtEnqueue.run(type, JSON.stringify(payload), 0);
+}
+
+export function requestMetadata(youtubeId: string) {
+  return immediate(() => {
+    if (videoExists(youtubeId)) return { status: 'exists' } as const;
+    const job = stmtActive.get('fetch_metadata', youtubeId);
+    const jobId = Number(
+      job?.id ??
+        stmtEnqueue.run('fetch_metadata', JSON.stringify({ youtubeId }), 10).lastInsertRowid,
+    );
+    return { status: 'queued', youtubeId, jobId } as const;
+  });
+}
+
+export function metadataStatus(jobId: number) {
+  const job = stmtMetadataStatus.get(jobId);
+  if (!job) return undefined;
+  if (job.status === 'failed') return { status: 'failed', error: 'metadata_failed' };
+  if (job.status === 'done') return { status: 'done', result: job.result };
+  return { status: job.status };
+}
+
+export function completeMetadata(jobId: number, result: MetadataResult): void {
+  if (!stmtCompleteMetadata.run(result, jobId).changes) throw new Error('metadata job not active');
 }
 
 export function requestMedia(youtubeId: string, kind: 'video' | 'audio'): string | undefined {

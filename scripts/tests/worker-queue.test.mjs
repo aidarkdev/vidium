@@ -126,7 +126,7 @@ test('five high starts force one FIFO normal start per consumer, even after empt
   assert.equal(media().type, 'download_video');
 });
 
-test('sequential worker skips metadata; cancelled Shorts do not consume high starts', () => {
+test('sequential worker takes metadata; cancelled Shorts do not consume high starts', () => {
   const youtubeId = 'short000001';
   db.prepare("INSERT INTO videos(uid,youtube_id,short_marked_at) VALUES ('short',?,'2025')").run(
     youtubeId,
@@ -140,10 +140,9 @@ test('sequential worker skips metadata; cancelled Shorts do not consume high sta
   const claim = createTake('sequential');
   assert.deepEqual(
     Array.from({ length: 6 }, () => claim().id),
-    [3, 4, 5, 6, 7, normal],
+    [metadata, 3, 4, 5, 6, normal],
   );
   assert.equal(getJobAdminById(2), undefined);
-  assert.equal(createTake('catalog')().id, metadata);
   fail(metadata, 'retry');
   assert.equal(getJobAdminById(metadata).status, 'pending');
 });

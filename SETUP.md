@@ -100,6 +100,7 @@ After crawling finishes (1-3 minutes per channel), refresh the page — video ca
 ## 6. Using vidium
 
 - **Feed** — shows all videos sorted by date, filterable by tags
+- **Add video** (admin) — submit a YouTube URL and leave the form open to see queue progress and the result. The worker fetches metadata. Closing the form stops updates but the job continues; resubmitting the same link checks for an existing video or joins an active job. Refresh the feed after success.
 - **Download** — click "Download video" or "Download audio" on any card; the worker downloads in the background
 - **Watch/Listen** — once downloaded, buttons change to "Watch" / "Listen" for streaming through the browser
 - **Auto-update** — RSS polling runs every 30 minutes to pick up new uploads

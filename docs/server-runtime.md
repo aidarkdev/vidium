@@ -161,6 +161,7 @@ Admin-only routes:
 - `GET /admin`
 - `POST /api/channel`
 - `POST /api/video`
+- `GET /api/admin/video/job/:id`
 - `POST /api/channel/display-name`
 - `POST /api/channel/tags`
 - `POST /api/channel/auto-download`
@@ -232,8 +233,29 @@ serving high-priority jobs and checks again before each start. Retries count as 
 discarded Shorts do not. Restart clears the in-memory counter, preserving job priorities.
 
 `src/queue/repository.ts` also supports separate catalog, media and thumbnail claims
-for future consumers. The sequential selector excludes the reserved `fetch_metadata`
-type. This release does not enqueue it; `POST /api/video` remains synchronous.
+for future consumers. The sequential worker handles all five types, including
+`fetch_metadata` at priority 10. Only the worker invokes yt-dlp and reads its cookie
+file setting. The HTTP process does not import the process or yt-dlp adapters.
+
+### Manual video registration
+
+`POST /api/video` requires an admin session, same-origin CSRF validation and a
+valid YouTube URL in `{ "url": "..." }`. The catalog check and queue lookup or
+insert run under `BEGIN IMMEDIATE`. Existing videos return 200
+`{"ok":true,"status":"exists"}`. Otherwise the server returns 202
+`{"ok":true,"status":"queued","youtubeId":"abcdefghijk","jobId":123}`.
+Repeated submissions share a pending or processing job. No placeholder is inserted.
+
+`GET /api/admin/video/job/123` requires an admin session and returns uncached JSON
+with `ok: true` and `status`: `pending`, `processing`, `done` (plus `result`:
+`added` or `exists`) or `failed` (plus `error: "metadata_failed"`). Invalid IDs
+return 400, missing or other job types 404, guests 401 and non-admin users 403.
+The form polls every two seconds while open. Closing it stops polling, not the job.
+
+The worker checks the catalog again before fetching metadata outside SQLite.
+Registration, a thumbnail for a new video only, and completion with the actual
+result share the ingestion transaction. If RSS wins, its channel remains the source.
+After three failed attempts a fresh submission creates a new job.
 
 At worker startup interrupted jobs return to `pending` without consuming an attempt.
 For each non-Short video and audio status left at `queued` or `downloading`, the

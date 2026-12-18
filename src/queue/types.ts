@@ -5,7 +5,8 @@ export type JobType =
   | 'crawl_channel'
   | 'fetch_metadata';
 
-export type RunnableType = Exclude<JobType, 'fetch_metadata'>;
+export type BackgroundJobType = Exclude<JobType, 'fetch_metadata'>;
+export type MetadataResult = 'added' | 'exists';
 
 export interface Job {
   id: number;

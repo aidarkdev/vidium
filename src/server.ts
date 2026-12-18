@@ -42,6 +42,7 @@ import {
 import {
   handleAddChannel,
   handleAddVideo,
+  handleVideoJob,
   handleSetChannelDisplayName,
   handleSetChannelAutoDownload,
   handleSetChannelGuestVisible,
@@ -197,6 +198,7 @@ const routes: RouteConfig[] = [
     path: '/api/video',
     handler: handleAddVideo,
   },
+  { method: 'get', path: '/api/admin/video/job/:id', handler: handleVideoJob },
   {
     method: 'post',
     path: '/api/channel/display-name',

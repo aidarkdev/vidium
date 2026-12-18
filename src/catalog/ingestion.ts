@@ -7,7 +7,7 @@ export type IngestionDependencies = Pick<
 >;
 
 type Source =
-  | { type: 'manual'; channelId: number }
+  | { type: 'manual'; channelId: number; beforeCommit: (inserted: boolean) => undefined }
   | { type: 'channel'; channelId: number; settings: ChannelDownloadSettings | undefined };
 
 export function ingestVideos(
@@ -20,7 +20,8 @@ export function ingestVideos(
       dependencies.enqueue('download_thumbnail', { youtubeId });
     }
 
-    if (source.type === 'manual' || !source.settings) return;
+    if (source.type === 'manual') return source.beforeCommit(inserted.length > 0);
+    if (!source.settings) return;
     for (const youtubeId of inserted) {
       if (source.settings.autoDownloadVideo) {
         dependencies.setVideoStatus(youtubeId, 'queued');
