@@ -7,6 +7,10 @@ import { processDownload } from '../../src/downloader/processor.ts';
 import { createExecutor } from '../../src/infrastructure/ytdlp-executor.ts';
 import { runProcess } from '../../src/infrastructure/process.ts';
 
+function jar(value) {
+  return `# Netscape HTTP Cookie File\n# test\n\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tSID\t${value}\n`;
+}
+
 test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vidium-ytdlp-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -26,7 +30,7 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
     SESSION_MAX_AGE: '60000',
     DEFAULT_LANG: 'ru',
   });
-  await writeFile(process.env.YTDLP_COOKIES, 'seed');
+  await writeFile(process.env.YTDLP_COOKIES, jar('seed'));
   await writeFile(
     join(dir, 'yt-dlp'),
     `#!${process.execPath}
@@ -122,7 +126,7 @@ test('executors serialize per slot, persist separate updates and rotate from a r
   t.after(() => rm(dir, { recursive: true, force: true }));
   const source = join(dir, 'seed');
   const db = join(dir, 'db');
-  await writeFile(source, 'initial');
+  await writeFile(source, jar('initial'));
   const catalog = createExecutor('catalog', db, source);
   const media = createExecutor('media-1', db, source);
   const gate = Promise.withResolvers();
@@ -130,7 +134,7 @@ test('executors serialize per slot, persist separate updates and rotate from a r
   const first = catalog(async (path) => {
     started.resolve(path);
     await gate.promise;
-    await writeFile(path, 'catalog update');
+    await writeFile(path, jar('catalog update'));
     return 'ok';
   });
   const catalogPath = await started.promise;
@@ -140,33 +144,63 @@ test('executors serialize per slot, persist separate updates and rotate from a r
     return readFile(path, 'utf8');
   });
   const mediaPath = await media(async (path) => {
-    assert.equal(await readFile(path, 'utf8'), 'initial');
-    await writeFile(path, 'media update');
+    assert.equal(await readFile(path, 'utf8'), jar('initial'));
+    await writeFile(path, jar('media update'));
     return path;
   });
   assert.notEqual(catalogPath, mediaPath);
   assert.equal(secondStarted, false);
   gate.resolve();
   await first;
-  assert.equal(await second, 'catalog update');
+  assert.equal(await second, jar('catalog update'));
   const read = (path) => readFile(path, 'utf8');
-  assert.equal(await read(source), 'initial');
-  assert.equal(await createExecutor('media-1', db, source)(read), 'media update');
+  assert.equal(await read(source), jar('initial'));
+  assert.equal(await createExecutor('media-1', db, source)(read), jar('media update'));
   const jars = join(dir, 'ytdlp-cookies');
   assert.equal((await stat(jars)).mode & 0o777, 0o700);
   for (const name of await readdir(jars)) {
     assert.equal((await stat(join(jars, name))).mode & 0o777, 0o600);
   }
-  await writeFile(catalogPath, 'interrupted');
-  assert.equal(await catalog(read), 'initial');
-  assert.equal(await media(read), 'media update');
+  await writeFile(catalogPath, jar('interrupted'));
+  assert.equal(await catalog(read), jar('media update'));
+  assert.equal(await media(read), jar('media update'));
   await media(async (path) => {
-    await writeFile(source, 'rotated');
-    await writeFile(path, 'old session update');
+    await writeFile(source, jar('rotated'));
+    await writeFile(path, jar('old session update'));
   });
-  assert.deepEqual(await Promise.all([catalog(read), media(read)]), ['rotated', 'rotated']);
+  assert.equal(await catalog(read), jar('rotated'));
+  await unlink(source);
+  assert.equal(await media(read), jar('rotated'));
   await unlink(mediaPath);
-  assert.equal(await media(read), 'rotated');
+  assert.equal(await media(read), jar('rotated'));
+});
+
+test('offline recovery uses an idle peer only, never a busy or malformed jar', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-offline-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const db = join(dir, 'db');
+  const source = join(dir, 'seed');
+  const catalog = createExecutor('catalog', db, source);
+  const media = createExecutor('media-1', db, source);
+  const read = (path) => readFile(path, 'utf8');
+  await writeFile(source, jar('old'));
+  await catalog((path) => writeFile(path, jar('fresh')));
+  await unlink(source);
+  await catalog(async (path) => {
+    assert.equal(await read(path), jar('fresh'));
+    await assert.rejects(media(read), /cookies unavailable/);
+  });
+  await media(async (path) => {
+    assert.equal(await read(path), jar('fresh'));
+    await writeFile(path, jar('own'));
+  });
+  await writeFile(source, 'invalid replacement');
+  assert.equal(await createExecutor('media-1', db, source)(read), jar('own'));
+  await catalog((path) => writeFile(path, 'broken'));
+  assert.equal(await catalog(read), jar('own'));
+  await media((path) => writeFile(path, 'broken'));
+  await catalog((path) => writeFile(path, 'broken'));
+  await assert.rejects(media(read), /cookies unavailable/);
 });
 
 test('cookie failures are sanitized, never fall back to anonymous and release the slot', async (t) => {
@@ -181,7 +215,18 @@ test('cookie failures are sanitized, never fall back to anonymous and release th
       { message: 'yt-dlp cookies unavailable' },
     );
   await rejected();
-  await writeFile(source, 'seed');
+  for (const bad of [
+    'seed',
+    '# Netscape HTTP Cookie File\n# comment\n',
+    jar('value').split('\n').at(-2),
+    jar('value').replace('TRUE', 'YES'),
+    jar('value').replace('\t0\t', '\tNaN\t'),
+    `${jar('value')}truncated\trow\n`,
+  ]) {
+    await writeFile(source, bad);
+    await rejected();
+  }
+  await writeFile(source, jar('seed'));
   await assert.rejects(
     execute((path) =>
       runProcess(
@@ -197,11 +242,11 @@ test('cookie failures are sanitized, never fall back to anonymous and release th
     /timed out/,
   );
   const path = await execute(async (path) => path);
-  assert.equal(await readFile(path, 'utf8'), 'seed');
+  assert.equal(await readFile(path, 'utf8'), jar('seed'));
   await unlink(path);
   await symlink(source, path);
   await rejected();
-  assert.equal(await readFile(source, 'utf8'), 'seed');
+  assert.equal(await readFile(source, 'utf8'), jar('seed'));
   await unlink(source);
   await rejected();
 });

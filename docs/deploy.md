@@ -247,6 +247,10 @@ contents or publish them with static assets.
 - Rotate by atomically replacing the seed at the same path with a fresh export.
   Each executor picks up changed contents on its next call. Active processes
   finish with their own copies. Restart the worker if the configured path changes.
+  A missing or malformed seed leaves existing sessions active. Recovery prefers
+  a verified copy from the other executor when idle, then the seed. Keep the
+  `.sha256` files with their jars across restarts. Removing the seed alone
+  does not disable authenticated requests.
 - To reset both copies, stop the worker, remove the reserved directory and
   restart. For permanent removal, also clear `YTDLP_COOKIES` and remove the
   seed before restarting. Disabling the setting alone leaves dormant copies.

@@ -249,12 +249,19 @@ yt-dlp runs with `--ignore-config` so local configuration cannot introduce a
 shared cookie jar. With empty `YTDLP_COOKIES` there is no cookie argument or
 cookie file access. Otherwise the configured path is a read-only seed. Each slot
 gets a stable writable `<slot>.txt` under `ytdlp-cookies/` next to the database.
-After a successful process run a private `.sha256` sidecar records a fingerprint
-of the seed and the resulting jar. The next call reuses that jar across restarts
-only if both still match. Missing, empty or changed copies are replaced from the
-seed by atomic rename. Neither slot writes back to the seed or to the other slot.
-An inaccessible seed or unsafe working path fails the call without exposing the
-path or falling back to anonymous access.
+Each call prefers its own verified jar, then a snapshot of the idle peer's jar,
+then the seed. Selection and atomic copying finish before yielding to another
+executor. A busy peer is excluded until child cleanup and fingerprinting finish.
+The worker checks the Netscape header and seven tab-separated fields of every
+cookie, including `#HttpOnly_` entries. At least one cookie is required.
+This verifies structure, not whether the remote session is still valid.
+
+`seed.sha256` records the last valid seed generation. A new valid seed invalidates
+older copies, even if it disappears before the second slot runs. Each private
+`.txt.sha256` binds the jar to that generation at initialization and after a
+successful process run. Missing or malformed seeds do not invalidate working
+copies. Without a usable jar or seed the call fails with a fixed diagnostic
+rather than silently running anonymously.
 
 ### Manual video registration
 
