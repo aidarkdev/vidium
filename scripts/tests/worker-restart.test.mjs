@@ -56,7 +56,13 @@ test('Linux: recover real claims, interrupted publication and ready chapter look
   });
   const { db } = await import('../../src/lib/db.ts');
   t.after(() => db.close());
-  fs.writeFileSync(file('network.mjs'), `globalThis.fetch = async () => new Response('thumb')`);
+  fs.writeFileSync(
+    file('network.mjs'),
+    `globalThis.fetch = async () => {
+    if (process.env.HOLD === 'pool') await new Promise(resolve=>setTimeout(resolve,30000));
+    return new Response('thumb');
+  }`,
+  );
   for (const binary of ['yt-dlp', 'ffmpeg']) {
     fs.writeFileSync(
       file(binary),
@@ -65,12 +71,12 @@ const fs = require('node:fs');
 const args = process.argv;
 const id = args.at(-1).split('=').at(-1);
 const output = args[args.indexOf('-o')+1];
-const stage = args[1].endsWith('ffmpeg') ? 'remux' : args.includes('-o') ? 'download' : 'chapters';
+const stage = args[1].endsWith('ffmpeg') ? 'remux' : args.includes('-o') ? 'download' : args.includes('--playlist-items') ? 'crawl' : 'chapters';
 const path = output.replace('%(id)s',id).replace('%(ext)s',output.includes('/audio/')?'m4a':'mp4');
 if (stage === 'download') fs.writeFileSync(path+'.part','data');
 const log = event => fs.appendFileSync(process.env.MEDIA_DIR+'/events',event+' '+process.pid+'\\n');
 log(stage);
-if (stage === process.env.HOLD) setTimeout(()=>process.exit(1),30000);
+if (stage === process.env.HOLD || process.env.HOLD==='pool') setTimeout(()=>process.exit(1),30000);
 else if(stage === 'remux') fs.writeFileSync(args.at(-1),'remuxed');
 else if(stage === 'download') {fs.renameSync(path+'.part',path);log('publish');console.log(42)}
 else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}');
@@ -94,7 +100,10 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
     ['audio', 'chapters'],
     ['video', 'chapters', 'missing'],
     ['audio', 'chapters', 'empty'],
+    ['video', 'pool'],
   ]) {
+    const pool = hold === 'pool';
+    const count = pool ? 6 : 1;
     const path = file(kind === 'video' ? 'videos/restart0001.mp4' : 'audio/restart0001.m4a');
     fs.rmSync(path, { force: true });
     fs.writeFileSync(file('events'), '');
@@ -102,6 +111,15 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
       INSERT INTO videos(uid,youtube_id) VALUES ('v','restart0001'),('s','skipshort01');
       INSERT INTO jobs(type,payload,priority,attempts) VALUES
         ('download_${kind}','{"youtubeId":"restart0001"}',10,1)`);
+    if (pool)
+      db.exec(`INSERT INTO worker_limits VALUES(1,0,2,4);
+      INSERT INTO videos(uid,youtube_id) VALUES ('a','restart0002'),('b','restart0003');
+      INSERT INTO jobs(type,payload) VALUES
+        ('download_video','{"youtubeId":"restart0002"}'),
+        ('download_audio','{"youtubeId":"restart0003"}'),
+        ('download_thumbnail','{"youtubeId":"restart0001"}'),
+        ('download_thumbnail','{"youtubeId":"restart0002"}'),
+        ('crawl_channel','{"channelId":1,"url":"https://youtube.com/@stub"}')`);
     let worker;
     let exit;
     function start(HOLD) {
@@ -109,16 +127,30 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
       exit = once(worker, 'exit', { signal: AbortSignal.timeout(15000) });
     }
     function killChildren() {
-      for (const pid of [...events('download'), ...events('chapters'), ...events('remux')]) {
+      for (const pid of [
+        ...events('download'),
+        ...events('chapters'),
+        ...events('remux'),
+        ...events('crawl'),
+      ]) {
         if (alive(pid)) process.kill(-pid, 'SIGKILL');
       }
     }
     start(hold);
     try {
-      await until(() => events(hold).length === 1);
-      const [pid] = events(hold);
+      if (pool) {
+        await until(() => events('crawl').length === 1);
+        assert.equal(row().status, 'pending');
+        assert.equal(
+          db.prepare("SELECT count(*) n FROM jobs WHERE status='processing'").get().n,
+          3,
+        );
+        db.exec('UPDATE worker_limits SET media_slots=3');
+        await until(() => events('download').length === 3);
+      } else await until(() => events(hold).length === 1);
+      const pids = pool ? [...events('download'), ...events('crawl')] : events(hold);
       assert.equal(row().status, 'processing');
-      if (hold === 'download') assert.ok(fs.statSync(path + '.part').size);
+      if (hold === 'download' || pool) assert.ok(fs.statSync(`${path}.part`).size);
       else
         assert.equal(
           db.prepare(`SELECT ${kind}_status AS state FROM videos WHERE uid='v'`).get().state,
@@ -129,22 +161,46 @@ else console.log('{"chapters":[{"title":"start","start_time":0,"end_time":42}]}'
       const other = spawnSync(process.execPath, args, { env, timeout: 5000 });
       assert.match(other.stderr.toString(), /another worker is already running/);
       assert.equal(row().status, 'processing');
-      assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, 2);
+      assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, count + 1);
       worker.kill('SIGKILL');
       await exit;
       // Detached helpers outlive Node; emulate systemd's final cgroup kill.
-      assert.ok(alive(pid));
+      assert.ok(pids.every(alive));
       killChildren();
-      await until(() => !alive(pid));
+      await until(() => !pids.some(alive));
       assert.ok(fs.existsSync(file('db.worker-lock')));
       if (damage === 'missing') fs.unlinkSync(path);
       if (damage === 'empty') fs.writeFileSync(path, '');
+      if (pool) db.exec('UPDATE worker_limits SET media_slots=0,thumbnail_slots=0');
       start('');
-      await until(() => row().status === 'done');
+      if (pool) {
+        await until(
+          () =>
+            db.prepare("SELECT status FROM jobs WHERE type='crawl_channel'").get().status ===
+            'done',
+        );
+        assert.equal(row().status, 'pending');
+        assert.equal(row().attempts, 1);
+        db.exec('UPDATE worker_limits SET thumbnail_slots=2');
+        await until(
+          () => db.prepare("SELECT count(*) n FROM jobs WHERE status='done'").get().n === 3,
+        );
+        assert.equal(row().status, 'pending');
+        db.exec('UPDATE worker_limits SET media_slots=3');
+      }
+      await until(
+        () => db.prepare("SELECT count(*) n FROM jobs WHERE status='done'").get().n === count,
+      );
       worker.kill('SIGTERM');
       assert.equal((await exit)[0], 0);
       assert.deepEqual({ ...row() }, { status: 'done', attempts: 2, priority: 10 });
-      assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, 1);
+      assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, count);
+      if (pool) {
+        assert.equal(events('publish').length, 3);
+        assert.equal(events('remux').length, 1);
+        assert.equal(db.prepare('SELECT count(*) n FROM jobs WHERE attempts=1').get().n, 5);
+        continue;
+      }
       assert.match(
         db.prepare("SELECT chapters_json FROM videos WHERE uid='v'").get().chapters_json,
         /start/,

@@ -911,7 +911,7 @@ test('proxy cooldown gates SQLite claims and queued calls, one probe doubles del
     canStartYtdlp: registry.canStart,
     setYtdlpLimit: registry.setLimit,
     drainYtdlp: registry.drain,
-    downloadVideo(id, dir, slot) {
+    downloadVideo(id, _dir, slot) {
       return registry.execute(slot, async () => {
         starts.push(id);
         throw new Error('yt-dlp exited with code 1: proxy_connection_failed');

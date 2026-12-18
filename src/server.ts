@@ -48,6 +48,8 @@ import {
   handleSetChannelGuestVisible,
   handleSetChannelRssEnabled,
   handleSetShortsCleaner,
+  handleWorkerLimits,
+  handleSetWorkerLimits,
   handleSetChannelTags,
   handleDeleteTag,
   handleReorderTag,
@@ -225,6 +227,8 @@ const routes: RouteConfig[] = [
     handler: handleSetChannelRssEnabled,
   },
   { method: 'post', path: '/api/admin/shorts-cleaner', handler: handleSetShortsCleaner },
+  { method: 'get', path: '/api/admin/worker-limits', handler: handleWorkerLimits },
+  { method: 'post', path: '/api/admin/worker-limits', handler: handleSetWorkerLimits },
   {
     method: 'post',
     path: '/api/channel/reorder',

@@ -120,7 +120,7 @@ function prepare(slot: Slot, dbPath: string, source: string) {
   if (generation !== previous) replace(marker, generation);
   const stamp = `${path}.sha256`;
   if (!currentJar(path, generation)) {
-    let replacement;
+    let replacement: Buffer | undefined;
     for (const peer of slots) {
       if (peer === slot) continue;
       replacement = idleJar(join(dir, `${peer}.txt`), generation);

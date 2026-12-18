@@ -1672,6 +1672,49 @@ browserTest(
 );
 
 browserTest(
+  'worker limits show saved pauses separately from processing and restore defaults',
+  async (page) => {
+    const state = adminState();
+    const requests = [];
+    let limits = state.defaultLimits;
+    await page.route('**/api/admin/worker-limits', async (route) => {
+      if (route.request().method() === 'POST') {
+        limits = route.request().postDataJSON();
+        requests.push(limits);
+      }
+      await route.fulfill({
+        json: { ok: true, limits, processing: { catalog: 1, media: 3, thumbnail: 2 } },
+      });
+    });
+    await mountRealPart(page, { partName: 'admin-page', id: 'admin-page', state });
+    const summary = page.locator('[data-ref="workerSummary"]');
+    const media = page.locator('[data-ref="media_slots"]');
+    await media.selectOption('0');
+    await page.locator('[data-ref="thumbnail_slots"]').selectOption('3');
+    await page.locator('[data-ref="ytdlp_limit"]').selectOption('1');
+    assert.doesNotMatch(await summary.textContent(), /paused/);
+    await page.locator('[data-action="worker-save"]').click();
+    await summary.filter({ hasText: 'Media 0 (paused)' }).waitFor();
+    assert.match(
+      await summary.textContent(),
+      /Jobs in progress: Catalog 1 · Media 3 · Thumbnails 2/,
+    );
+    await page.locator('[data-action="worker-reset"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-ref="media_slots"]').value === '1',
+    );
+    assert.deepEqual(requests, [
+      { media_slots: 0, thumbnail_slots: 3, ytdlp_limit: 1 },
+      state.defaultLimits,
+    ]);
+    limits = { ...limits, thumbnail_slots: 0 };
+    await page.locator('[data-action="worker-refresh"]').click();
+    await summary.filter({ hasText: 'Thumbnails 0 (paused)' }).waitFor();
+    assert.equal(requests.length, 2);
+  },
+);
+
+browserTest(
   'admin cleaner switch disables while saving and restores the confirmed value on failure',
   async (page) => {
     let release;

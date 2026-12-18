@@ -1340,6 +1340,17 @@ button.btn-audio:hover {
   scroll-margin-top: var(--admin-anchor-offset);
 }
 
+.admin-worker-fields {
+  border: 0;
+  padding: 0.75rem 0;
+  min-width: 0;
+}
+
+.admin-worker-summary {
+  white-space: pre-line;
+  line-height: 1.6;
+}
+
 .admin-back-link {
   font-size: 0.82rem;
   font-weight: 400;

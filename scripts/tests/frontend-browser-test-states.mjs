@@ -174,6 +174,23 @@ export function mediaQueueState(overrides = {}) {
 export function adminState(overrides = {}) {
   return {
     title: 'Admin',
+    workerStatus: {
+      limits: { media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 },
+      processing: { catalog: 0, media: 0, thumbnail: 0 },
+    },
+    workerLabels: {
+      media: 'Media',
+      thumbnail: 'Thumbnails',
+      catalog: 'Catalog',
+      paused: 'paused',
+      saved: 'Saved',
+      processing: 'Jobs in progress',
+      hint: 'Shared limit',
+      refresh: 'Refresh',
+      reset: 'Restore 1/1/2',
+    },
+    defaultLimits: { media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 },
+    workerBusy: false,
     jobs: [
       {
         id: 10,
@@ -247,6 +264,7 @@ export function adminState(overrides = {}) {
     contentsTitle: 'Contents',
     contentsLink: 'Back',
     sections: {
+      worker: 'Concurrent downloads',
       disk: 'Disk',
       proxy: 'Proxy',
       jobs: 'Jobs',

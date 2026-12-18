@@ -18,6 +18,7 @@ const ADMIN_APIS = [
   '/api/channel/guest-visible',
   '/api/channel/rss-enabled',
   '/api/admin/shorts-cleaner',
+  '/api/admin/worker-limits',
   '/api/channel/reorder',
   '/api/tag/reorder',
   '/api/tag/delete',
@@ -89,6 +90,41 @@ test('every admin API enforces guest, user, Origin, and admin validation boundar
   }
 });
 
+test('worker limits are admin only, strict, atomic, and separate from processing counts', async () => {
+  const path = '/api/admin/worker-limits';
+  const user = h.sessionCookie(h.seedUser({ login: 'limits-user' })).header;
+  const cookie = h.sessionCookie(h.seedUser({ login: 'limits-admin', role: 'admin' })).header;
+  await h.readJson(await h.noOrigin(path), 401);
+  await h.readJson(await h.noOrigin(path, { cookie: user }), 403);
+  const get = async () => h.readJson(await h.noOrigin(path, { cookie }), 200);
+  const post = async (json, code) =>
+    h.readJson(await h.sameOrigin(path, { method: 'POST', cookie, json }), code);
+  assert.deepEqual((await get()).limits, { media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 });
+  h.db.exec(`INSERT INTO jobs(type,status) VALUES ('download_video','processing'),
+    ('download_audio','processing'),('fetch_metadata','processing'),('download_thumbnail','pending')`);
+  const limits = { media_slots: 0, thumbnail_slots: 3, ytdlp_limit: 4 };
+  assert.deepEqual(await post(limits, 200), {
+    ok: true,
+    limits,
+    processing: { catalog: 1, media: 2, thumbnail: 0 },
+  });
+  for (const invalid of [
+    null,
+    [],
+    { media_slots: 1 },
+    { ...limits, extra: 1 },
+    ...['media_slots', 'thumbnail_slots', 'ytdlp_limit'].flatMap((key) =>
+      [null, '1', true, 1.5, key === 'ytdlp_limit' ? 0 : -1, key === 'ytdlp_limit' ? 5 : 4].map(
+        (value) => ({ ...limits, [key]: value }),
+      ),
+    ),
+  ]) {
+    await post(invalid, 400);
+    assert.deepEqual((await get()).limits, limits);
+  }
+  await post({ media_slots: 3, thumbnail_slots: 0, ytdlp_limit: 1 }, 200);
+});
+
 test('global cleaner switch persists strict admin booleans and is baked in both languages', async () => {
   const admin = h.seedUser({ login: 'shorts-admin', role: 'admin' });
   const en = h.sessionCookie(admin, { lang: 'en' });
@@ -128,6 +164,7 @@ test('global cleaner switch persists strict admin booleans and is baked in both 
   assert.equal(enState.shortsCleanerEnabled, true);
   assert.equal(ruState.shortsCleanerEnabled, true);
   assert.notEqual(enState.shortsCleanerLabel, ruState.shortsCleanerLabel);
+  assert.notEqual(enState.workerLabels.hint, ruState.workerLabels.hint);
 });
 
 test('admin HTML authorization redirects guests, forbids users, and renders for admins', async () => {
