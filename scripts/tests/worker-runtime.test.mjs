@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -31,6 +31,7 @@ Object.assign(process.env, {
 
 const { db } = await import('../../src/lib/db.ts');
 const { createWorkerRuntime } = await import('../../src/worker.ts');
+const { acquireWorkerLock } = await import('../../src/queue/worker-lock.ts');
 const queue = await import('../../src/queue/repository.ts');
 const { checkDisk } = await import('../../src/lib/disk.ts');
 const shorts = await import('../../src/lib/shorts-cleaner.ts');
@@ -1085,6 +1086,64 @@ test('stop is idempotent, clears timers, awaits active work and blocks future st
   assert.equal(fake.calls.fetchFeed.length, fetchCount);
 });
 
+test('another process cannot recover active jobs during work or shutdown', async (t) => {
+  t.after(() => db.exec('DELETE FROM jobs'));
+  const download = deferred();
+  const youtubeId = 'locked00001';
+  const fake = createFakeDependencies({ ...queue, downloadVideo: () => download.promise });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  queue.enqueue('download_video', { youtubeId });
+  runtime.start();
+  const [active] = queue.getRecentJobs();
+  assert.equal(active.status, 'processing');
+  // An independent connection can still enqueue work on the application database.
+  const alias = join(temporaryDirectory, 'alias.db');
+  fs.symlinkSync(process.env.DB_PATH, alias);
+  const { DatabaseSync } = await import('node:sqlite');
+  const writer = new DatabaseSync(process.env.DB_PATH);
+  try {
+    writer.exec(`INSERT INTO jobs(type,payload) VALUES ('crawl_channel','{}')`);
+  } finally {
+    writer.close();
+  }
+  function rejectSecond(dbPath) {
+    const result = spawnSync(process.execPath, ['src/worker.ts'], {
+      env: { ...process.env, DB_PATH: dbPath, PATH: '/nonexistent' },
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /another worker is already running/);
+    assert.doesNotMatch(result.stdout, /worker started/);
+    assert.deepEqual(queue.getJobAdminById(active.id), active);
+    assert.equal(queue.getRecentJobs()[0].status, 'pending');
+  }
+  try {
+    rejectSecond(process.env.DB_PATH);
+    const stopping = runtime.stop('SIGTERM');
+    rejectSecond(alias);
+    await writeFile(join(temporaryDirectory, `videos/${youtubeId}.mp4`), 'video');
+    download.resolve(1);
+    await stopping;
+    assert.equal(queue.getJobAdminById(active.id).status, 'done');
+    acquireWorkerLock(process.env.DB_PATH).close();
+  } finally {
+    download.resolve(1);
+    await runtime.stop('test');
+  }
+});
+
+test('failed startup recovery releases worker ownership', () => {
+  const fake = createFakeDependencies({
+    resetStale() {
+      throw new Error('recovery failed');
+    },
+  });
+  assert.throws(() => createWorkerRuntime(fake.dependencies).start(), /recovery failed/);
+  assert.equal(fake.calls.take, 0);
+  acquireWorkerLock(process.env.DB_PATH).close();
+});
+
 async function checkShutdown(signal) {
   const smokeDirectory = await mkdtemp(join(tmpdir(), 'vidium-worker-smoke-test-'));
   const mediaDirectory = join(smokeDirectory, 'media');
@@ -1142,8 +1201,15 @@ async function checkShutdown(signal) {
 
   try {
     await started;
+    const path = join(smokeDirectory, 'empty.db');
+    assert.throws(() => acquireWorkerLock(path), /another worker is already running/);
     child.kill(signal);
     const result = await closed;
+    acquireWorkerLock(path).close();
+    if (signal === 'SIGKILL') {
+      assert.deepEqual(result, { code: null, signal });
+      return;
+    }
     assert.deepEqual(result, { code: 0, signal: null });
     assert.ok(stdout.includes(`${signal} received; waiting for active work to finish`));
     assert.match(stdout, /worker stopped cleanly/);
@@ -1157,6 +1223,9 @@ async function checkShutdown(signal) {
 for (const signal of ['SIGTERM', 'SIGINT']) {
   test(`production worker shuts down cleanly on ${signal}`, () => checkShutdown(signal));
 }
+
+test('SIGKILL releases the worker lock without removing the lock file', () =>
+  checkShutdown('SIGKILL'));
 
 test.after(async () => {
   db.close();

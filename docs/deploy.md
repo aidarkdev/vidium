@@ -232,6 +232,12 @@ statuses persist; rolling back code does not restore deleted files or jobs.
 
 Upgrade from 8.4 with the full deploy. Keep exactly one `vidium-worker`: its
 startup recovery is global. No schema, unit or environment changes are required.
+The service account must be able to create `<DB_PATH>.worker-lock` beside the
+database on local storage. Keep this file in place across restarts. If startup
+reports `another worker is already running`, stop the competing process and wait
+for its shutdown before restarting the unit. Do not delete the file to unlock
+the worker. The 8.4 worker does not participate in locking, so do not overlap
+old and new versions during upgrade or rollback.
 Keep the private cookie directory and its fingerprints. Save the current revision
 and a consistent database backup before upgrading.
 

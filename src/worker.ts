@@ -48,12 +48,11 @@ import {
   updateLastCrawled,
 } from './lib/channel.ts';
 import { remuxAudio } from './infrastructure/ffmpeg.ts';
-import { processDownload } from './downloader/processor.ts';
-import { runChannelCrawl } from './catalog/crawler.ts';
-import { runMetadata } from './catalog/add-video.ts';
+import { createConsumers } from './queue/consumer.ts';
+import { acquireWorkerLock } from './queue/worker-lock.ts';
 import { pollRss } from './catalog/rss-reader.ts';
 import { pollShorts } from './catalog/shorts-cleaner.ts';
-import type { JobGroup, WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
+import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 export type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 
 const POLL_INTERVAL_MS = 2000;
@@ -110,96 +109,18 @@ const productionDependencies: WorkerRuntimeDependencies = {
   },
 };
 
-function parseJobPayload(payload: string) {
-  try {
-    return JSON.parse(payload);
-  } catch {
-    // JSON.parse errors can include fragments of the input.
-    throw new Error('invalid job JSON');
-  }
-}
-
 export function createWorkerRuntime(
   dependencies: WorkerRuntimeDependencies = productionDependencies,
 ): WorkerRuntime {
-  let started = false;
+  let lock: ReturnType<typeof acquireWorkerLock> | undefined;
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
-  const groups = ['catalog', 'media', 'thumbnail'] as const;
-  const consumers = {
-    catalog: dependencies.createTake('catalog'),
-    media: dependencies.createTake('media'),
-    thumbnail: dependencies.createTake('thumbnail'),
-  };
-  const active = new Map<JobGroup, Promise<boolean>>();
+  const consumers = createConsumers(dependencies, () => stopping);
+  const { startJobDrains, isDownloadActive } = consumers;
   let activeDisk: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;
   let activeShortsPoll: Promise<void> | undefined;
-  // Track actual work independently of persisted jobs for both cleaners.
-  const activeDownloads = new Map<number, string>();
   const intervalIds: unknown[] = [];
-
-  function isDownloadActive(youtubeId: string): boolean {
-    for (const id of activeDownloads.values()) {
-      if (id === youtubeId) return true;
-    }
-    return false;
-  }
-
-  async function processNext(group: JobGroup): Promise<boolean> {
-    if (stopping) return false;
-    const job = consumers[group]();
-    if (!job) return false;
-
-    try {
-      const data = parseJobPayload(job.payload);
-      if (job.type === 'fetch_metadata') {
-        await runMetadata(dependencies, job.id, data?.youtubeId);
-        return true;
-      }
-      if (job.type === 'crawl_channel') {
-        await runChannelCrawl(dependencies, data);
-      } else {
-        activeDownloads.set(job.id, data?.youtubeId);
-        await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
-      }
-      dependencies.complete(job.id);
-    } catch (err) {
-      const msg =
-        job.type === 'fetch_metadata'
-          ? 'metadata_failed'
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      dependencies.fail(job.id, msg);
-      dependencies.error(`job ${job.id} (${job.type}) failed:`, msg);
-    } finally {
-      activeDownloads.delete(job.id);
-    }
-    return true;
-  }
-
-  async function drain(group: JobGroup, once: boolean): Promise<boolean> {
-    let processed = false;
-    while (await processNext(group)) {
-      processed = true;
-      if (once || stopping) break;
-    }
-    return processed;
-  }
-
-  function startGroup(group: JobGroup, once: boolean): Promise<boolean> {
-    if (stopping || active.has(group)) return Promise.resolve(false);
-    const work = drain(group, once).finally(() => active.delete(group));
-    active.set(group, work);
-    return work;
-  }
-
-  function startJobDrains(): void {
-    for (const group of groups) {
-      startGroup(group, false).catch((err) => dependencies.fatal(err));
-    }
-  }
 
   function startRssPoll(): Promise<void> | undefined {
     if (stopping) return undefined;
@@ -225,10 +146,16 @@ export function createWorkerRuntime(
   }
 
   function start(): void {
-    if (started || stopping) return;
-    started = true;
-    dependencies.resetStale();
-    dependencies.cancelPendingShorts();
+    if (lock || stopping) return;
+    lock = acquireWorkerLock(config.DB_PATH);
+    try {
+      dependencies.resetStale();
+      dependencies.cancelPendingShorts();
+    } catch (error) {
+      lock.close();
+      lock = undefined;
+      throw error;
+    }
 
     intervalIds.push(dependencies.setInterval(startJobDrains, POLL_INTERVAL_MS));
     intervalIds.push(dependencies.setInterval(() => void startRssPoll(), RSS_INTERVAL_MS));
@@ -266,11 +193,12 @@ export function createWorkerRuntime(
     dependencies.log(`${signal} received; waiting for active work to finish`);
 
     stopPromise = Promise.allSettled([
-      ...active.values(),
+      ...consumers.activeJobs(),
       activePoll,
       activeShortsPoll,
       activeDisk,
     ]).then(() => {
+      lock?.close();
       dependencies.log('worker stopped cleanly');
     });
     return stopPromise;
@@ -279,7 +207,12 @@ export function createWorkerRuntime(
   return {
     start,
     stop,
-    runNextJob: (group) => startGroup(group, true),
+    runNextJob(group) {
+      if (lock || stopping) return consumers.runNextJob(group);
+      // A standalone single-job run must also exclude startup recovery elsewhere.
+      const single = acquireWorkerLock(config.DB_PATH);
+      return consumers.runNextJob(group).finally(() => single.close());
+    },
     startRssPoll,
     startShortsPoll,
   };
