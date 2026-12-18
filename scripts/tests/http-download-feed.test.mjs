@@ -4,9 +4,10 @@ import test from 'node:test';
 import { createHttpHarness } from './http-test-helpers.mjs';
 
 const h = await createHttpHarness('download-feed');
+const { loadFeedPage } = await import('../../src/catalog/feed.ts');
 const { createWorkerRuntime } = await import('../../src/worker.ts');
 const queue = await import('../../src/queue/repository.ts');
-const mutations = await import('../../src/lib/video-mutations.ts');
+const mutations = await import('../../src/catalog/video-mutations.ts');
 
 test.beforeEach(() => h.cleanDatabase());
 test.after(async () => h.close());
@@ -668,6 +669,117 @@ test('status silently skips invalid, missing, and private guest uids', async () 
   assert.deepEqual(h.mutableDatabaseSnapshot(), before);
 });
 
+async function comparePage(path, query, options = {}, id = 'feed-card-pager') {
+  const baked = h.parseBaked(await h.readHtml(await h.noOrigin(path, options)))[id];
+  const { cards, page, pageSize, pageCount, total } = baked;
+  const api = await h.readJson(await h.noOrigin(`/api/feed/cards?${query}`, options), 200);
+  assert.deepEqual(api, { ok: true, cards, page, pageSize, pageCount, total });
+  for (const card of cards) {
+    assert.ok(!('youtubeId' in card || 'chapters' in card));
+  }
+  return api;
+}
+
+test('manual pagination and since retain videos after channel deletion', async () => {
+  const channel = h.seedChannel({ guestVisible: true });
+  const orphan = h.seedVideo({ channelId: channel.id, sourceType: 'manual' });
+  h.db.prepare("UPDATE videos SET created_at = '2000-01-01' WHERE uid = ?").run(orphan.uid);
+  h.db.prepare('DELETE FROM channels WHERE id = ?').run(channel.id);
+  for (let i = 0; i < 42; i++) h.seedVideo({ channelId: 1, sourceType: 'manual' });
+
+  const user = { cookie: h.sessionCookie(h.seedUser()).header };
+  const last = await comparePage('/feed/manual?page=2', 'tag=manual&page=2', user);
+  assert.equal(last.total, 43);
+  assert.equal(last.pageCount, 2);
+  assert.equal(last.cards.length, 1);
+  assert.equal(last.cards[0].uid, orphan.uid);
+  assert.equal(last.cards[0].channelId, null);
+  const rows = await h.readJson(await h.noOrigin('/api/since?t=0&tag=manual', user), 200);
+  assert.deepEqual(rows.at(-1), last.cards[0]);
+  const guest = await comparePage('/feed', 'tag=manual');
+  assert.ok(!guest.cards.some((card) => card.uid === orphan.uid));
+  assert.deepEqual(await h.readJson(await h.noOrigin(`/api/status?ids=${orphan.uid}`), 200), {});
+});
+
+test('feed loader normalizes page numbers before calculating offsets', () => {
+  const channel = h.seedChannel({ guestVisible: true });
+  for (let i = 0; i < 43; i++) h.seedVideo({ channelId: channel.id });
+  for (const mode of ['guest', 'user']) {
+    const load = (page) => loadFeedPage(mode, { page, tag: 'all', channelId: 0 });
+    const first = load(1);
+    for (const page of [-1, 0, NaN, Infinity, 1.5]) assert.deepEqual(load(page), first);
+    assert.deepEqual(load(2.5), load(2));
+  }
+});
+
+test('feed pages, since, player and admin retain distinct visibility and timestamp rules', async () => {
+  const visible = h.seedChannel({ name: 'visible', guestVisible: true });
+  const hidden = h.seedChannel({ name: 'hidden', guestVisible: false });
+  h.seedTag(visible.id, 'topic');
+  h.seedTag(hidden.id, 'topic');
+  h.seedTag(hidden.id, 'политика');
+  const chapters = [{ title: 'Intro', start: 0, end: 12 }];
+  const audio = h.seedVideo({ channelId: visible.id, audioStatus: 'ready', chapters });
+  const manual = h.seedVideo({ channelId: hidden.id, sourceType: 'manual', date: '2026-09-01' });
+  const short = h.seedVideo({ channelId: visible.id, videoStatus: 'queued' });
+  h.db.prepare("UPDATE videos SET short_marked_at = '2026-08-10' WHERE uid = ?").run(short.uid);
+  h.db
+    .prepare("UPDATE videos SET created_at = '2026-08-01', ready_at = '2026-08-20' WHERE uid = ?")
+    .run(audio.uid);
+  h.db.prepare("UPDATE videos SET created_at = '2026-08-18' WHERE uid = ?").run(manual.uid);
+  const user = {
+    cookie: h.sessionCookie(h.seedUser({ role: 'admin' }), { lang: 'en', showPolitics: false })
+      .header,
+  };
+  const uids = (rows) => rows.map((row) => row.uid);
+  for (const [tag, expected] of [
+    ['all', [audio.uid]],
+    ['topic', [manual.uid, audio.uid]],
+    ['manual', [manual.uid]],
+    ['ready', [audio.uid]],
+    ['missing', []],
+  ]) {
+    const result = await comparePage(`/feed/${tag}?page=9`, `tag=${tag}&page=9`, user);
+    assert.deepEqual(uids(result.cards), expected);
+    assert.equal(result.total, expected.length);
+    assert.equal(result.page, 1);
+    assert.equal(result.pageCount, 1);
+  }
+  const channel = await comparePage(
+    `/channel/${hidden.id}`,
+    `channelId=${hidden.id}&tag=ready`,
+    user,
+    `channel-card-pager-${hidden.id}`,
+  );
+  assert.deepEqual(uids(channel.cards), [manual.uid]);
+  assert.deepEqual(uids((await comparePage('/feed/topic', 'tag=topic')).cards), [audio.uid]);
+
+  const since = `/api/since?t=${Date.parse('2026-08-15')}`;
+  for (const [query, expected] of [
+    ['', [manual.uid]],
+    ['&tag=topic', [manual.uid]],
+    ['&tag=manual', [manual.uid]],
+    ['&tag=ready', [audio.uid]],
+    [`&tag=ready&channelId=${visible.id}`, []],
+  ]) {
+    const rows = await h.readJson(await h.noOrigin(since + query, user), 200);
+    assert.deepEqual(uids(rows), expected);
+    assert.ok(rows.every((row) => !('youtubeId' in row || 'chapters' in row)));
+  }
+  const player = h.parseBaked(await h.readHtml(await h.noOrigin(`/a/${audio.uid}`, user)));
+  assert.deepEqual(player[`player-audio-${audio.uid}`].chapters, chapters);
+  const admin = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', user)))['admin-page'];
+  assert.equal(admin.statusSummary.find((row) => row.status === 'ready').audioCount, 1);
+  assert.deepEqual(
+    admin.downloadedVideos.map((row) => row.youtubeId),
+    [audio.youtubeId],
+  );
+  assert.deepEqual(
+    admin.problemRows.map((row) => row.youtubeId),
+    [short.youtubeId],
+  );
+});
+
 test('feed cards filter guest data and honor channel, tag, page, and pagination metadata', async () => {
   const publicChannel = h.seedChannel({ name: 'public-feed', guestVisible: true });
   const privateChannel = h.seedChannel({ name: 'private-feed' });
@@ -694,7 +806,7 @@ test('feed cards filter guest data and honor channel, tag, page, and pagination 
   const session = h.sessionCookie(user);
   const before = h.mutableDatabaseSnapshot();
 
-  const guestPage = await h.readJson(await h.noOrigin('/api/feed/cards?tag=topic&page=999'), 200);
+  const guestPage = await comparePage('/feed/topic?page=999', 'tag=topic&page=999');
   assert.equal(guestPage.ok, true);
   assert.equal(guestPage.page, 2);
   assert.equal(guestPage.pageSize, 42);
@@ -704,18 +816,16 @@ test('feed cards filter guest data and honor channel, tag, page, and pagination 
   assert.ok(publicUids.includes(guestPage.cards[0].uid));
   assert.equal('youtubeId' in guestPage.cards[0], false);
 
-  const authenticatedPage = await h.readJson(
-    await h.noOrigin('/api/feed/cards?tag=topic&page=2', { cookie: session.header }),
-    200,
-  );
+  const authenticatedPage = await comparePage('/feed/topic?page=2', 'tag=topic&page=2', {
+    cookie: session.header,
+  });
   assert.equal(authenticatedPage.page, 2);
   assert.equal(authenticatedPage.pageCount, 2);
   assert.equal(authenticatedPage.total, 44);
   assert.equal(authenticatedPage.cards.length, 2);
-  const authenticatedFirstPage = await h.readJson(
-    await h.noOrigin('/api/feed/cards?tag=topic&page=1', { cookie: session.header }),
-    200,
-  );
+  const authenticatedFirstPage = await comparePage('/feed/topic', 'tag=topic&page=1', {
+    cookie: session.header,
+  });
   assert.ok(
     [...authenticatedFirstPage.cards, ...authenticatedPage.cards].some(
       (card) => card.uid === privateVideo.uid,

@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { MANUAL_CHANNEL_ID } from '../src/catalog/manual-channel.ts';
 import { config } from '../src/config.ts';
 import { db } from '../src/lib/db.ts';
-import { generateVideoUid } from '../src/lib/video-mutations.ts';
+import { generateVideoUid } from '../src/catalog/video-mutations.ts';
 import { mediaPath } from '../src/storage/paths.ts';
 
 const MEDIA_ID_RE = /^[a-zA-Z0-9_-]+$/;

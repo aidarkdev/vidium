@@ -8,7 +8,7 @@ import {
   getDownloadedVideos,
   getProblemStatusRows,
   getVideoStatusSummary,
-} from '../../lib/video-queries.ts';
+} from '../../catalog/video-reports.ts';
 import { t } from '../../pages/lang.ts';
 import { shortsCleanerEnabled } from '../../lib/shorts-cleaner.ts';
 import { defaultLimits, workerStatus } from '../../queue/limits.ts';

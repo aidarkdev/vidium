@@ -11,20 +11,10 @@ import {
   readJsonObject,
   requireSessionApi,
 } from '../lib/http.ts';
-import { normalizeGuestFeedTag } from '../lib/feed-tags.ts';
+import { getNewVideosSince, loadFeedPage } from '../catalog/feed.ts';
 import { getGuestVisibleVideo } from '../lib/guest-access.ts';
 import { isValidUid } from '../lib/validation.ts';
-import {
-  DEFAULT_VIDEO_PAGE_SIZE,
-  getGuestVideoPage,
-  getNewReadyVideosSince,
-  getNewVideosSince,
-  getNewVideosSinceByChannel,
-  getNewVideosSinceByTag,
-  getVideoByUid,
-  getVideoPage,
-  toPublicVideoRow,
-} from '../lib/video-queries.ts';
+import { getVideoByUid } from '../catalog/video.ts';
 
 export async function handleSidebarMode(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const session = requireSessionApi(req, res);
@@ -87,20 +77,7 @@ export function handleSince(req: IncomingMessage, res: ServerResponse): void {
   const tag = (q.tag ?? '').trim();
   const channelId = Number.parseInt(q.channelId ?? '', 10);
 
-  const rows =
-    Number.isInteger(channelId) && channelId > 0
-      ? getNewVideosSinceByChannel(sinceIso, channelId)
-      : tag === 'ready'
-        ? getNewReadyVideosSince(sinceIso)
-        : tag && tag !== 'all'
-          ? getNewVideosSinceByTag(sinceIso, tag)
-          : getNewVideosSince(sinceIso);
-
-  json(
-    res,
-    200,
-    rows.map((r) => toPublicVideoRow(r)),
-  );
+  json(res, 200, getNewVideosSince(sinceIso, Number.isInteger(channelId) ? channelId : 0, tag));
 }
 
 export function handleFeedCards(req: IncomingMessage, res: ServerResponse): void {
@@ -109,22 +86,11 @@ export function handleFeedCards(req: IncomingMessage, res: ServerResponse): void
   const q = getQuery(req);
   const page = Number.parseInt(q.page ?? '1', 10);
   const channelId = Number.parseInt(q.channelId ?? '', 10);
-  const rawTag = (q.tag ?? 'all').trim() || 'all';
-  const query = {
+  const result = loadFeedPage(session ? 'user' : 'guest', {
     page: Number.isInteger(page) && page > 0 ? page : 1,
-    pageSize: DEFAULT_VIDEO_PAGE_SIZE,
-    tag: session ? rawTag : normalizeGuestFeedTag(rawTag),
+    tag: q.tag ?? 'all',
     channelId: Number.isInteger(channelId) && channelId > 0 ? channelId : 0,
-    showPolitics: session?.data.showPolitics !== false,
-  };
-  const result = session ? getVideoPage(query) : getGuestVideoPage(query);
-
-  json(res, 200, {
-    ok: true,
-    cards: result.items.map(toPublicVideoRow),
-    page: result.page,
-    pageSize: result.pageSize,
-    pageCount: result.pageCount,
-    total: result.total,
+    showPolitics: session?.data.showPolitics,
   });
+  json(res, 200, { ok: true, ...result });
 }

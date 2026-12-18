@@ -1,10 +1,11 @@
 import { getChannelById } from './channel.ts';
-import { getVideoByUid, type VideoRow } from './video.ts';
+import { getVideoByUid, type VideoRow } from '../catalog/video.ts';
 
 export type MediaKind = 'video' | 'audio';
 export type ViewerMode = 'user' | 'guest';
 
-export function isGuestVisibleChannel(channelId: number): boolean {
+export function isGuestVisibleChannel(channelId: number | null): boolean {
+  if (channelId === null) return false;
   const channel = getChannelById(channelId);
   return channel?.guestVisible === true;
 }

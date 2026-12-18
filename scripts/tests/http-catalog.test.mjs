@@ -9,8 +9,8 @@ const { ingestVideos } = await import('../../src/catalog/ingestion.ts');
 const { runChannelCrawl } = await import('../../src/catalog/crawler.ts');
 const { pollRss } = await import('../../src/catalog/rss-reader.ts');
 const channels = await import('../../src/lib/channel.ts');
-const videos = await import('../../src/lib/video-mutations.ts');
-const { getVideoByUid } = await import('../../src/lib/video-queries.ts');
+const videos = await import('../../src/catalog/video-mutations.ts');
+const { getVideoByUid } = await import('../../src/catalog/video.ts');
 const queue = await import('../../src/queue/repository.ts');
 const { enqueue } = queue;
 

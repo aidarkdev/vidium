@@ -1,7 +1,7 @@
 import type { MediaStatus } from '../catalog/video-types.ts';
 import { db, immediate } from '../lib/db.ts';
 import { isValidVideoId } from '../lib/validation.ts';
-import { setAudioStatus, setVideoStatus, videoExists } from '../lib/video-mutations.ts';
+import { setAudioStatus, setVideoStatus, videoExists } from '../catalog/video-mutations.ts';
 import { active, groups, jobYoutubeId, pendingWhere, youtubeIdSql } from './schema.ts';
 import type { EnqueueArgs, Job, JobAdminRow, JobArgs, JobType, MetadataResult } from './types.ts';
 

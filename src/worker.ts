@@ -43,7 +43,7 @@ import {
   insertVideos,
   videoExists,
   setVideoChapters,
-} from './lib/video-mutations.ts';
+} from './catalog/video-mutations.ts';
 import {
   getChannelById,
   getRssChannels,

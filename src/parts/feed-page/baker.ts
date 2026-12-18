@@ -12,7 +12,7 @@ import {
   FEED_TAG_MANUAL,
   FEED_TAG_READY,
   isCustomFeedTag,
-} from '../../lib/feed-tags.ts';
+} from '../../catalog/feed-tags.ts';
 import type { ViewerMode } from '../../lib/guest-access.ts';
 import { t } from '../../pages/lang.ts';
 

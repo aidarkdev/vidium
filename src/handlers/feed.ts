@@ -5,7 +5,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from '../config.ts';
 import { parseCookies } from '../lib/auth/cookies.ts';
-import { isGuestRestrictedFeedTag } from '../lib/feed-tags.ts';
+import { isGuestRestrictedFeedTag } from '../catalog/feed-tags.ts';
 import { getOptionalSession, html, getQuery, redirect } from '../lib/http.ts';
 import { renderFeedPage } from '../pages/feed.ts';
 

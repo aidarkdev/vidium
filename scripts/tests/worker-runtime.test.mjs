@@ -36,7 +36,7 @@ const queue = await import('../../src/queue/repository.ts');
 const { checkDisk } = await import('../../src/storage/disk.ts');
 const shorts = await import('../../src/lib/shorts-cleaner.ts');
 const { markShorts, setShortsCleanerEnabled } = shorts;
-const { setVideoStatus } = await import('../../src/lib/video-mutations.ts');
+const { setVideoStatus } = await import('../../src/catalog/video-mutations.ts');
 
 function deferred() {
   let resolve;
