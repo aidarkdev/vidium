@@ -94,9 +94,18 @@ function createFakeDependencies(overrides = {}) {
     enqueue(type, payload) {
       calls.enqueue.push({ type, payload });
     },
-    take() {
-      calls.take++;
-      return queue.shift();
+    isMediaReady: () => false,
+    createTake(group) {
+      const types = {
+        media: ['download_video', 'download_audio'],
+        catalog: ['crawl_channel', 'fetch_metadata'],
+        thumbnail: ['download_thumbnail'],
+      }[group];
+      return () => {
+        calls.take++;
+        const index = queue.findIndex((job) => types.includes(job.type));
+        if (index !== -1) return queue.splice(index, 1)[0];
+      };
     },
     complete(id) {
       calls.complete.push(id);
@@ -225,7 +234,7 @@ test('video success transitions downloading to ready, persists positive duration
   fake.queue.push(job(1, 'download_video', { youtubeId: 'video000001' }));
   const runtime = createWorkerRuntime(fake.dependencies);
 
-  const processing = runtime.runNextJob();
+  const processing = runtime.runNextJob('media');
   assert.deepEqual(fake.calls.videoStatus, [{ youtubeId: 'video000001', status: 'downloading' }]);
   assert.deepEqual(fake.calls.complete, []);
 
@@ -258,7 +267,7 @@ test('audio success transitions downloading to ready and ignores a non-positive 
   });
   fake.queue.push(job(2, 'download_audio', { youtubeId: 'audio000001' }));
 
-  await createWorkerRuntime(fake.dependencies).runNextJob();
+  await createWorkerRuntime(fake.dependencies).runNextJob('media');
 
   assert.deepEqual(fake.calls.audioStatus, [
     { youtubeId: 'audio000001', status: 'downloading' },
@@ -287,12 +296,12 @@ test('a download marked during execution finishes its attempt but cannot retry',
   });
   queue.enqueue('download_video', { youtubeId });
   const runtime = createWorkerRuntime(fake.dependencies);
-  const running = runtime.runNextJob();
+  const running = runtime.runNextJob('media');
   markShorts(1, [youtubeId]);
   assert.equal(queue.getRecentJobs()[0].status, 'processing');
   download.reject(new Error('interrupted'));
   await running;
-  assert.equal(await runtime.runNextJob(), false);
+  assert.equal(await runtime.runNextJob('media'), false);
   const [failed] = queue.getRecentJobs();
   assert.equal(failed.status, 'failed');
   assert.equal(failed.attempts, 1);
@@ -310,9 +319,12 @@ test('startup cancels restored Shorts before taking jobs even when cleaner is of
   ).run(JSON.stringify({ youtubeId }));
   const fake = createFakeDependencies({
     ...queue,
-    take() {
-      assert.equal(queue.getRecentJobs().length, 0);
-      return queue.take();
+    createTake(group) {
+      const take = queue.createTake(group);
+      return () => {
+        assert.equal(queue.getRecentJobs().length, 0);
+        return take();
+      };
     },
   });
   const runtime = createWorkerRuntime(fake.dependencies);
@@ -335,7 +347,7 @@ test('late downloads of old Shorts are discarded without blocking a crawl or nor
   queue.enqueue('download_video', { youtubeId: 'other000001' });
   const fake = createFakeDependencies({ ...queue });
   const runtime = createWorkerRuntime(fake.dependencies);
-  await runtime.runNextJob();
+  await runtime.runNextJob('catalog');
   assert.equal(fake.calls.crawlChannel.length, 1);
   assert.deepEqual(fake.calls.downloadVideo, []);
   assert.deepEqual(fake.calls.downloadAudio, []);
@@ -374,7 +386,7 @@ test('Shorts cleanup waits for an active download even if its job row is missing
   const runtime = createWorkerRuntime(fake.dependencies);
   setShortsCleanerEnabled(true);
   queue.enqueue('download_video', { youtubeId });
-  const running = runtime.runNextJob();
+  const running = runtime.runNextJob('media');
   db.prepare('DELETE FROM jobs WHERE id=?').run(queue.getRecentJobs()[0].id);
   markShorts(1, [youtubeId]);
   assert.ok(shorts.prepareShortCleanup().has(youtubeId));
@@ -466,7 +478,7 @@ for (const kind of ['video', 'audio']) {
     const youtubeId = `${kind}fail01`;
     fake.queue.push(job(3, type, { youtubeId }));
 
-    await createWorkerRuntime(fake.dependencies).runNextJob();
+    await createWorkerRuntime(fake.dependencies).runNextJob('media');
 
     const statusCalls = kind === 'video' ? fake.calls.videoStatus : fake.calls.audioStatus;
     assert.deepEqual(statusCalls, [
@@ -490,7 +502,7 @@ test('chapter failure does not cancel a successful media download', async () => 
   });
   fake.queue.push(job(4, 'download_video', { youtubeId: 'chapterfail' }));
 
-  await createWorkerRuntime(fake.dependencies).runNextJob();
+  await createWorkerRuntime(fake.dependencies).runNextJob('media');
 
   assert.deepEqual(fake.calls.videoStatus, [
     { youtubeId: 'chapterfail', status: 'downloading' },
@@ -508,8 +520,8 @@ test('thumbnail jobs skip existing files and download missing files', async () =
   fake.queue.push(job(6, 'download_thumbnail', { youtubeId: 'missing0001' }));
   const runtime = createWorkerRuntime(fake.dependencies);
 
-  await runtime.runNextJob();
-  await runtime.runNextJob();
+  await runtime.runNextJob('thumbnail');
+  await runtime.runNextJob('thumbnail');
 
   assert.deepEqual(fake.calls.fetch, ['https://i.ytimg.com/vi/missing0001/mqdefault.jpg']);
   assert.deepEqual(fake.calls.complete, [5, 6]);
@@ -537,7 +549,7 @@ test('crawl inserts new videos and creates thumbnail and enabled auto-download j
   });
   fake.queue.push(job(7, 'crawl_channel', { channelId: 17, url: 'https://youtube.test/channel' }));
 
-  await createWorkerRuntime(fake.dependencies).runNextJob();
+  await createWorkerRuntime(fake.dependencies).runNextJob('catalog');
 
   assert.deepEqual(fake.calls.crawlChannel, [
     { url: 'https://youtube.test/channel', start: 1, end: 9 },
@@ -569,7 +581,7 @@ test('malformed JSON fails its job and the running drain continues instead of cr
   assert.match(fake.calls.fail[0].error, /JSON/);
   assert.deepEqual(fake.calls.complete, []);
   assert.equal(fake.calls.fatal.length, 0);
-  assert.equal(fake.calls.take, 2);
+  assert.equal(fake.calls.take, 4);
   await runtime.stop('test');
 });
 
@@ -818,7 +830,165 @@ test('disk pressure protects running and resumable files and evicts orphaned wor
   assert.deepEqual(await readdir(audio), []);
 });
 
-test('active download blocks another drain but not periodic work', async () => {
+test('three SQLite consumers advance independently, claim once and drain on stop', async (t) => {
+  t.after(() => db.exec('DELETE FROM jobs'));
+  const youtubeId = 'parallel001';
+  const crawl = deferred();
+  const video = deferred();
+  const thumbnail = deferred();
+  const nextCrawl = deferred();
+  const nextMedia = deferred();
+  const nextThumb = deferred();
+  const fake = createFakeDependencies({
+    ...queue,
+    crawlChannel(url) {
+      if (url === 'first') return crawl.promise;
+      nextCrawl.resolve();
+      return { entries: [] };
+    },
+    downloadVideo: () => video.promise,
+    async downloadAudio(id, dir) {
+      nextMedia.resolve();
+      await writeFile(join(dir, `${id}.m4a`), 'audio');
+      return 1;
+    },
+    async fetch(url) {
+      if (url.includes(youtubeId)) return thumbnail.promise;
+      nextThumb.resolve();
+      return new Response('second');
+    },
+  });
+  queue.enqueue('download_video', { youtubeId });
+  queue.enqueue('download_audio', { youtubeId });
+  queue.enqueue('crawl_channel', { channelId: 1, url: 'first' });
+  queue.enqueue('crawl_channel', { channelId: 2, url: 'second' });
+  queue.enqueue('download_thumbnail', { youtubeId });
+  queue.enqueue('download_thumbnail', { youtubeId: 'parallel002' });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  const tick = fake.intervals.find((timer) => timer.timeout === 2000).handler;
+  tick();
+  tick();
+  const state = () =>
+    queue
+      .getRecentJobs()
+      .reverse()
+      .map((job) => job.status);
+  assert.equal(db.isTransaction, false);
+  assert.deepEqual(state(), [
+    'processing',
+    'pending',
+    'processing',
+    'pending',
+    'processing',
+    'pending',
+  ]);
+  thumbnail.resolve(new Response('first'));
+  await nextThumb.promise;
+  assert.equal(state()[4], 'done');
+  await writeFile(join(temporaryDirectory, `videos/${youtubeId}.mp4`), 'video');
+  video.resolve(42);
+  await nextMedia.promise;
+  assert.equal(state()[0], 'done');
+  assert.equal(state()[2], 'processing');
+  crawl.resolve({ entries: [] });
+  await nextCrawl.promise;
+  await runtime.stop('SIGTERM');
+  assert.deepEqual(state(), Array(6).fill('done'));
+  assert.ok(queue.getRecentJobs().every((job) => job.attempts === 1));
+  assert.deepEqual(fake.calls.fatal, []);
+});
+
+test('shutdown waits for all consumers and maintenance without claiming follow-up jobs', async (t) => {
+  t.after(() => db.exec('DELETE FROM jobs'));
+  const metadata = deferred();
+  const chapters = deferred();
+  const thumb = deferred();
+  const disk = deferred();
+  const downloadsDone = deferred();
+  const youtubeId = 'stopping001';
+  await writeFile(join(temporaryDirectory, `videos/${youtubeId}.mp4`), 'video');
+  const fake = createFakeDependencies({
+    ...queue,
+    videoExists: () => false,
+    complete(id) {
+      queue.complete(id);
+      if (queue.getRecentJobs().filter((job) => job.status === 'done').length === 3)
+        downloadsDone.resolve();
+    },
+    fetchMeta: () => metadata.promise,
+    fetchChapters: () => chapters.promise,
+    fetch: () => thumb.promise,
+    checkDisk: () => disk.promise,
+  });
+  const { jobId } = queue.requestMetadata('stopping002');
+  queue.enqueue('download_video', { youtubeId });
+  queue.enqueue('download_thumbnail', { youtubeId });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  await flushPromises();
+  for (const timer of fake.intervals) timer.handler();
+  queue.enqueue('crawl_channel', { channelId: 1, url: 'later' });
+  queue.enqueue('download_audio', { youtubeId });
+  queue.enqueue('download_thumbnail', { youtubeId: 'stopping003' });
+  let stopped = false;
+  const stop = runtime.stop('SIGINT').then(() => {
+    stopped = true;
+  });
+  metadata.resolve({ youtubeId: 'stopping002', title: 'New', date: '' });
+  await flushPromises();
+  assert.deepEqual(queue.metadataStatus(jobId), { status: 'done', result: 'added' });
+  assert.equal(stopped, false);
+  chapters.resolve([]);
+  thumb.resolve(new Response('image'));
+  await downloadsDone.promise;
+  await flushPromises();
+  assert.equal(stopped, false);
+  disk.resolve();
+  await stop;
+  const jobs = queue.getRecentJobs();
+  assert.equal(jobs.filter((job) => job.status === 'done').length, 3);
+  assert.equal(jobs.filter((job) => job.status === 'pending' && job.attempts === 0).length, 4);
+  assert.deepEqual(fake.calls.fatal, []);
+});
+
+test('restart after publication resumes chapters without downloading or remuxing ready files', async (t) => {
+  t.after(() => db.exec('DELETE FROM jobs; DELETE FROM videos'));
+  const youtubeId = 'recover0001';
+  db.prepare(`INSERT INTO videos(uid,youtube_id,video_status,audio_status)
+    VALUES ('recoveruid',?,'ready','ready')`).run(youtubeId);
+  for (const type of ['download_video', 'download_audio']) {
+    db.prepare(`INSERT INTO jobs(type,payload,status,attempts) VALUES (?,?,'processing',2)`).run(
+      type,
+      JSON.stringify({ youtubeId }),
+    );
+  }
+  await writeFile(join(temporaryDirectory, `videos/${youtubeId}.mp4`), 'video');
+  await writeFile(join(temporaryDirectory, `audio/${youtubeId}.m4a`), 'audio');
+  const done = deferred();
+  const fake = createFakeDependencies({
+    ...queue,
+    async remuxAudio() {
+      assert.fail('already remuxed');
+    },
+    complete(id) {
+      queue.complete(id);
+      if (queue.getRecentJobs().every((job) => job.status === 'done')) done.resolve();
+    },
+  });
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  await done.promise;
+  await runtime.stop('SIGINT');
+  assert.deepEqual(fake.calls.fetchChapters, [youtubeId, youtubeId]);
+  assert.deepEqual(fake.calls.downloadAudio, []);
+  assert.deepEqual(fake.calls.downloadVideo, []);
+  assert.deepEqual(fake.calls.videoStatus, []);
+  assert.deepEqual(fake.calls.audioStatus, []);
+  assert.ok(queue.getRecentJobs().every((job) => job.attempts === 2));
+});
+
+test('active download blocks another media claim but not periodic work', async () => {
   const download = deferred();
   const second = deferred();
   let shortsPolls = 0;
@@ -837,11 +1007,13 @@ test('active download blocks another drain but not periodic work', async () => {
   });
   fake.queue.push(job(10, 'download_video', { youtubeId: 'active00002' }));
   fake.queue.push(job(11, 'download_audio', { youtubeId: 'active00003' }));
+  fake.queue.push(job(12, 'crawl_channel', { channelId: 1, url: 'during-download' }));
   const runtime = createWorkerRuntime(fake.dependencies);
   runtime.start();
   await Promise.all([runtime.startRssPoll(), runtime.startShortsPoll()]);
+  assert.deepEqual(fake.calls.complete, [12]);
   for (const timer of fake.intervals) timer.handler();
-  assert.equal(fake.calls.take, 1);
+  assert.equal(fake.queue.length, 1);
   assert.equal(fake.calls.fetchFeed.length, 2);
   assert.equal(shortsPolls, 2);
   assert.equal(fake.calls.checkDisk, 1);
@@ -851,7 +1023,7 @@ test('active download blocks another drain but not periodic work', async () => {
   download.resolve(1);
   await second.promise;
   await runtime.stop('SIGINT');
-  assert.deepEqual(fake.calls.complete, [10, 11]);
+  assert.deepEqual(fake.calls.complete, [12, 10, 11]);
 });
 
 test('stop is idempotent, clears timers, awaits active work and blocks future starts', async () => {
@@ -906,7 +1078,7 @@ test('stop is idempotent, clears timers, awaits active work and blocks future st
   const fetchCount = fake.calls.fetchFeed.length;
   for (const timer of fake.intervals) timer.handler();
   runtime.start();
-  assert.equal(await runtime.runNextJob(), false);
+  assert.equal(await runtime.runNextJob('media'), false);
   assert.equal(runtime.startRssPoll(), undefined);
   await flushPromises();
   assert.equal(fake.calls.take, takeCount);

@@ -8,7 +8,8 @@
 import { config } from './config.ts';
 import {
   enqueue,
-  take,
+  createTake,
+  isMediaReady,
   complete,
   completeMetadata,
   fail,
@@ -52,7 +53,7 @@ import { runChannelCrawl } from './catalog/crawler.ts';
 import { runMetadata } from './catalog/add-video.ts';
 import { pollRss } from './catalog/rss-reader.ts';
 import { pollShorts } from './catalog/shorts-cleaner.ts';
-import type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
+import type { JobGroup, WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 export type { WorkerRuntimeDependencies, WorkerRuntime } from './worker-types.ts';
 
 const POLL_INTERVAL_MS = 2000;
@@ -65,7 +66,8 @@ const productionDependencies: WorkerRuntimeDependencies = {
   mediaDir: config.MEDIA_DIR,
   crawlInitial: config.CRAWL_INITIAL,
   enqueue,
-  take,
+  createTake,
+  isMediaReady,
   complete,
   completeMetadata,
   videoExists,
@@ -123,7 +125,14 @@ export function createWorkerRuntime(
   let started = false;
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
-  let activeJobDrain: Promise<void> | undefined;
+  const groups = ['catalog', 'media', 'thumbnail'] as const;
+  const consumers = {
+    catalog: dependencies.createTake('catalog'),
+    media: dependencies.createTake('media'),
+    thumbnail: dependencies.createTake('thumbnail'),
+  };
+  const active = new Map<JobGroup, Promise<boolean>>();
+  let activeDisk: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;
   let activeShortsPoll: Promise<void> | undefined;
   // Track actual work independently of persisted jobs for both cleaners.
@@ -137,9 +146,9 @@ export function createWorkerRuntime(
     return false;
   }
 
-  async function runNextJob(): Promise<boolean> {
+  async function processNext(group: JobGroup): Promise<boolean> {
     if (stopping) return false;
-    const job = dependencies.take();
+    const job = consumers[group]();
     if (!job) return false;
 
     try {
@@ -170,21 +179,26 @@ export function createWorkerRuntime(
     return true;
   }
 
-  async function drainJobs(): Promise<void> {
-    while (!stopping && (await runNextJob())) {
-      // Drain pending jobs without waiting for the next idle poll interval.
+  async function drain(group: JobGroup, once: boolean): Promise<boolean> {
+    let processed = false;
+    while (await processNext(group)) {
+      processed = true;
+      if (once || stopping) break;
     }
+    return processed;
   }
 
-  function startJobDrain(): void {
-    if (stopping || activeJobDrain) return;
-    activeJobDrain = drainJobs()
-      .catch((err) => {
-        dependencies.fatal(err);
-      })
-      .finally(() => {
-        activeJobDrain = undefined;
-      });
+  function startGroup(group: JobGroup, once: boolean): Promise<boolean> {
+    if (stopping || active.has(group)) return Promise.resolve(false);
+    const work = drain(group, once).finally(() => active.delete(group));
+    active.set(group, work);
+    return work;
+  }
+
+  function startJobDrains(): void {
+    for (const group of groups) {
+      startGroup(group, false).catch((err) => dependencies.fatal(err));
+    }
   }
 
   function startRssPoll(): Promise<void> | undefined {
@@ -216,18 +230,21 @@ export function createWorkerRuntime(
     dependencies.resetStale();
     dependencies.cancelPendingShorts();
 
-    intervalIds.push(dependencies.setInterval(startJobDrain, POLL_INTERVAL_MS));
+    intervalIds.push(dependencies.setInterval(startJobDrains, POLL_INTERVAL_MS));
     intervalIds.push(dependencies.setInterval(() => void startRssPoll(), RSS_INTERVAL_MS));
     intervalIds.push(dependencies.setInterval(() => void startShortsPoll(), SHORTS_INTERVAL_MS));
     intervalIds.push(
       dependencies.setInterval(() => {
-        if (stopping) return;
-        dependencies
+        if (stopping || activeDisk) return;
+        activeDisk = dependencies
           .checkDisk(({ youtubeId, type }: DeletedFile) => {
             if (type === 'video') dependencies.setVideoStatus(youtubeId, 'none');
             else dependencies.setAudioStatus(youtubeId, 'none');
           }, isDownloadActive)
-          .catch((err) => dependencies.error(err));
+          .catch((err) => dependencies.error(err))
+          .finally(() => {
+            activeDisk = undefined;
+          });
       }, DISK_CHECK_INTERVAL_MS),
     );
     intervalIds.push(
@@ -238,7 +255,7 @@ export function createWorkerRuntime(
 
     startRssPoll();
     if (dependencies.shortsCleanerEnabled()) startShortsPoll();
-    startJobDrain();
+    startJobDrains();
     dependencies.log('worker started');
   }
 
@@ -249,16 +266,23 @@ export function createWorkerRuntime(
     dependencies.log(`${signal} received; waiting for active work to finish`);
 
     stopPromise = Promise.allSettled([
-      ...(activeJobDrain ? [activeJobDrain] : []),
-      ...(activePoll ? [activePoll] : []),
-      ...(activeShortsPoll ? [activeShortsPoll] : []),
+      ...active.values(),
+      activePoll,
+      activeShortsPoll,
+      activeDisk,
     ]).then(() => {
       dependencies.log('worker stopped cleanly');
     });
     return stopPromise;
   }
 
-  return { start, stop, runNextJob, startRssPoll, startShortsPoll };
+  return {
+    start,
+    stop,
+    runNextJob: (group) => startGroup(group, true),
+    startRssPoll,
+    startShortsPoll,
+  };
 }
 
 if (import.meta.main) {

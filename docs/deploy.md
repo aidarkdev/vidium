@@ -124,7 +124,7 @@ Before stopping anything:
 
 During the maintenance window:
 
-1. Stop `vidium-proxy-check.timer`, `vidium-server`, and `vidium-worker`. The worker may take up to 30 minutes to finish its active job.
+1. Stop `vidium-proxy-check.timer`, `vidium-server`, and `vidium-worker`. The worker may take up to 30 minutes to finish its active jobs.
 2. Run `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA quick_check` against the stopped database.
 3. Atomically move `data/` and `media/` from `/root/vidium` to `/opt/vidium`; copy `.env` and update absolute paths to `/opt/vidium`.
 4. Apply the ownership and modes documented below, install the prepared units/nginx file, run `systemctl daemon-reload` and `nginx -t`.
@@ -227,6 +227,24 @@ schema, environment settings or units are required. Check that processing jobs
 have disabled delete buttons in `/admin`. For rollback deploy the previous checked
 code and matching assets together with both services stopped. Corrected stale
 statuses persist; rolling back code does not restore deleted files or jobs.
+
+## Three queue consumers (stage 8.5)
+
+Upgrade from 8.4 with the full deploy. Keep exactly one `vidium-worker`: its
+startup recovery is global. No schema, unit or environment changes are required.
+Keep the private cookie directory and its fingerprints. Save the current revision
+and a consistent database backup before upgrading.
+
+Check the journal for `worker started`. During a long download, submit a new
+manual video URL and verify metadata registration and thumbnail creation can
+finish independently. Inspect the admin queue: at most one catalog job, one
+media job and one thumbnail job should be processing. Monitor memory and proxy
+errors with two simultaneous yt-dlp processes.
+
+To roll back, stop the worker and wait for the unit to exit before restoring
+the 8.4 revision and matching assets. Restart the worker, then the server.
+The sequential consumer understands every job and uses the same cookie files.
+Keep the database and pending jobs; startup recovers interrupted attempts.
 
 ## Isolated yt-dlp cookies (stage 8.4)
 

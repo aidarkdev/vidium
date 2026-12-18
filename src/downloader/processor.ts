@@ -1,9 +1,15 @@
+import { lstatSync } from 'node:fs';
 import { isValidVideoId } from '../lib/validation.ts';
+import { refreshChapters } from './chapters.ts';
 import { runAudioDownload, type AudioDependencies } from './audio.ts';
 import { runThumbnailDownload, type ThumbnailDependencies } from './thumbnail.ts';
 import { runVideoDownload, type VideoDependencies } from './video.ts';
 
-export type DownloadDependencies = VideoDependencies & AudioDependencies & ThumbnailDependencies;
+export type DownloadDependencies = VideoDependencies &
+  AudioDependencies &
+  ThumbnailDependencies & {
+    isMediaReady(youtubeId: string, kind: 'video' | 'audio'): boolean;
+  };
 
 type DownloadJob = {
   type: 'download_video' | 'download_audio' | 'download_thumbnail';
@@ -15,6 +21,15 @@ export async function processDownload(
   { type, youtubeId }: DownloadJob,
 ): Promise<void> {
   if (!isValidVideoId(youtubeId)) throw new Error('invalid video ID');
+  // A forced stop can interrupt chapter lookup after publication, including audio remux.
+  if (type === 'download_video' || type === 'download_audio') {
+    const video = type === 'download_video';
+    if (dependencies.isMediaReady(youtubeId, video ? 'video' : 'audio')) {
+      const path = video ? `videos/${youtubeId}.mp4` : `audio/${youtubeId}.m4a`;
+      const file = lstatSync(`${dependencies.mediaDir}/${path}`, { throwIfNoEntry: false });
+      if (file?.isFile() && file.size > 0) return refreshChapters(dependencies, youtubeId);
+    }
+  }
   switch (type) {
     case 'download_video':
       return runVideoDownload(dependencies, youtubeId);

@@ -431,7 +431,7 @@ test('add-video validates URLs and only the worker runs yt-dlp and retries failu
     );
   const failed = await submitFailure();
   for (let attempt = 1; attempt <= 3; attempt++) {
-    await worker.runNextJob();
+    await worker.runNextJob('catalog');
     assert.deepEqual(
       await h.readJson(await status(failed.jobId), 200),
       attempt < 3
@@ -463,7 +463,7 @@ test('add-video validates URLs and only the worker runs yt-dlp and retries failu
   );
   assert.deepEqual(success, { ok: true, status: 'queued', youtubeId: 'goodmeta001', jobId: 3 });
   assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM videos').get().count, 0);
-  await worker.runNextJob();
+  await worker.runNextJob('catalog');
   assert.deepEqual(await h.readJson(await status(success.jobId), 200), {
     ok: true,
     status: 'done',

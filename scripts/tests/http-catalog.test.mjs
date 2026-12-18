@@ -20,7 +20,6 @@ function metadataWorker(fetchMeta) {
   return createWorkerRuntime({
     ...dependencies,
     ...queue,
-    take: queue.createTake('sequential'),
     fetchMeta,
     error() {},
   });
@@ -55,7 +54,7 @@ test('manual, crawler and RSS share registration and only queue newly inserted I
     jobId: 1,
     youtubeId: manual.youtubeId,
   });
-  await metadataWorker(async () => manual).runNextJob();
+  await metadataWorker(async () => manual).runNextJob('catalog');
   channels.setChannelAutoDownload(channel.id, 'video', true);
   await runChannelCrawl(
     {
@@ -144,7 +143,7 @@ test('manual addition reports exists if RSS inserts the video during metadata lo
   channels.updateChannelYoutubeId(id, 'UC1234567890123456789012');
   const { jobId } = queue.requestMetadata(entry.youtubeId);
   const lookup = Promise.withResolvers();
-  const pending = metadataWorker(() => lookup.promise).runNextJob();
+  const pending = metadataWorker(() => lookup.promise).runNextJob('catalog');
   assert.equal(h.db.isTransaction, false);
   assert.deepEqual(queue.metadataStatus(jobId), { status: 'processing' });
   assert.equal(queue.requestMetadata(entry.youtubeId).jobId, jobId);
@@ -170,7 +169,7 @@ test('RSS registration wins even when the final metadata attempt fails', async (
     }
     throw new Error('metadata lookup failed');
   });
-  for (let i = 0; i < 3; i++) await worker.runNextJob();
+  for (let i = 0; i < 3; i++) await worker.runNextJob('catalog');
   assert.deepEqual(queue.metadataStatus(jobId), { status: 'done', result: 'exists' });
   assert.equal(queue.getJobAdminById(jobId).error, '');
   assert.equal(h.db.prepare('SELECT channel_id FROM videos').get().channel_id, id);
@@ -187,14 +186,14 @@ test('manual registration and thumbnail roll back if completion fails, then retr
   h.db.exec(`CREATE TEMP TRIGGER fail_finish BEFORE UPDATE OF result ON jobs
     BEGIN SELECT RAISE(ABORT,'failure with private data'); END`);
   try {
-    await worker.runNextJob();
+    await worker.runNextJob('catalog');
     assert.equal(videos.videoExists(youtubeId), false);
     assert.deepEqual(jobs(), [['fetch_metadata', youtubeId]]);
     assert.equal(queue.getJobAdminById(jobId).error, 'metadata_failed');
   } finally {
     h.db.exec('DROP TRIGGER fail_finish');
   }
-  await worker.runNextJob();
+  await worker.runNextJob('catalog');
   assert.deepEqual(queue.metadataStatus(jobId), { status: 'done', result: 'added' });
   assert.equal(queue.getJobAdminById(jobId).error, '');
   assert.deepEqual(jobs(), [
@@ -234,7 +233,7 @@ test('concurrent POSTs share a priority job, status is admin-only and scoped to 
   let fetched = false;
   await metadataWorker(async () => {
     fetched = true;
-  }).runNextJob();
+  }).runNextJob('catalog');
   assert.equal(fetched, false);
   assert.deepEqual(await h.readJson(await h.noOrigin(path, { cookie }), 200), {
     ok: true,
