@@ -2,7 +2,7 @@
  * channel.ts — data access layer for the channels table.
  */
 
-import { db } from './db.ts';
+import { db, immediate } from './db.ts';
 
 export interface Channel {
   id: number;
@@ -35,7 +35,6 @@ const stmtGetById = db.prepare(
    WHERE c.id = ?
    GROUP BY c.id`,
 );
-const stmtGetByUrl = db.prepare(`SELECT id FROM channels WHERE url = ?`);
 const stmtInsert = db.prepare(
   `INSERT INTO channels (name, url, display_name) VALUES (?, ?, ?) ON CONFLICT (url) DO NOTHING`,
 );
@@ -175,17 +174,18 @@ export function getChannelById(id: number): Channel | undefined {
   return r ? toChannel(r) : undefined;
 }
 
-/** Insert channel; return its id and whether it was newly created. */
-export function addChannel(
+/** Insert a channel and its normalized tags in the caller's transaction. */
+export function insertChannel(
   name: string,
   url: string,
-  tags: string,
+  tags: string[],
   displayName: string,
-): { id: number; created: boolean } {
+): number | undefined {
   const result = stmtInsert.run(name, url, displayName);
-  const row = stmtGetByUrl.get(url) as { id: number };
-  if (result.changes > 0) setChannelTags(row.id, tags);
-  return { id: row.id, created: result.changes > 0 };
+  if (result.changes === 0) return undefined;
+  const id = Number(result.lastInsertRowid);
+  insertChannelTags(id, tags);
+  return id;
 }
 
 export function updateChannelYoutubeId(channelId: number, youtubeChannelId: string): void {
@@ -245,24 +245,21 @@ export function normalizeChannelTags(rawTags: string): string[] {
     });
 }
 
-export function setChannelTags(channelId: number, rawTags: string): boolean {
-  const channel = getChannelById(channelId);
-  if (!channel || channelId === MANUAL_CHANNEL_ID) return false;
-
-  const tags = normalizeChannelTags(rawTags);
-  db.exec('BEGIN');
-  try {
-    stmtDeleteChannelTags.run(channelId);
-    for (const tag of tags) {
-      stmtInsertTagLabel.run(tag, tag);
-      stmtInsertChannelTag.run(channelId, tag);
-    }
-    db.exec('COMMIT');
-    return true;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+function insertChannelTags(channelId: number, tags: string[]): void {
+  for (const tag of tags) {
+    stmtInsertTagLabel.run(tag, tag);
+    stmtInsertChannelTag.run(channelId, tag);
   }
+}
+
+export function setChannelTags(channelId: number, rawTags: string): boolean {
+  const tags = normalizeChannelTags(rawTags);
+  return immediate(() => {
+    if (channelId === MANUAL_CHANNEL_ID || !getChannelById(channelId)) return false;
+    stmtDeleteChannelTags.run(channelId);
+    insertChannelTags(channelId, tags);
+    return true;
+  });
 }
 
 export function getAllTags(): TagLabel[] {

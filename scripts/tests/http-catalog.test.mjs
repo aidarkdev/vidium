@@ -35,6 +35,75 @@ function jobs() {
     .map(({ type, payload }) => [type, JSON.parse(payload).youtubeId]);
 }
 
+const rejectTag = "channel_tags WHEN NEW.tag = 'new'";
+for (const [failure, target] of [
+  ['second crawl', "jobs WHEN json_extract(NEW.payload, '$.url') LIKE '%/streams'"],
+  ['first crawl', "jobs WHEN json_extract(NEW.payload, '$.url') NOT LIKE '%/streams'"],
+  ['tag link', rejectTag],
+]) {
+  test(`channel creation rolls back and retries after a failed ${failure}`, async () => {
+    const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+    h.seedTag(h.seedChannel().id, 'shared', 10);
+    const root = 'https://www.youtube.com/@retry';
+    const url = `${root}/streams`;
+    const add = () =>
+      h.sameOrigin('/api/channel', {
+        method: 'POST',
+        cookie,
+        json: { url, tags: 'Shared, NEW,shared' },
+      });
+    const before = h.mutableDatabaseSnapshot();
+    h.db.exec(`CREATE TEMP TRIGGER reject_write BEFORE INSERT ON ${target}
+      BEGIN SELECT RAISE(ABORT, 'failed channel write'); END`);
+    try {
+      assert.equal((await add()).status, 500);
+      assert.deepEqual(h.mutableDatabaseSnapshot(), before);
+    } finally {
+      h.db.exec('DROP TRIGGER reject_write');
+    }
+
+    const added = await h.readJson(await add(), 200);
+    const { channelId } = added;
+    assert.deepEqual(added, { ok: true, status: 'added', channelId });
+    const after = h.mutableDatabaseSnapshot();
+    assert.deepEqual(
+      after.tags.map((row) => row.tag),
+      ['new', 'shared'],
+    );
+    assert.deepEqual(
+      after.channel_tags.map((row) => [row.channel_id, row.tag]),
+      [
+        [before.channel_tags[0].channel_id, 'shared'],
+        [channelId, 'new'],
+        [channelId, 'shared'],
+      ],
+    );
+    assert.deepEqual(
+      after.jobs.map((job) => JSON.parse(job.payload)),
+      [
+        { channelId, url: root },
+        { channelId, url },
+      ],
+    );
+    assert.deepEqual(await h.readJson(await add(), 200), { ok: true, status: 'exists' });
+    assert.deepEqual(h.mutableDatabaseSnapshot(), after);
+  });
+}
+
+test('failed tag replacement preserves the original links and labels', () => {
+  const { id } = h.seedChannel();
+  h.seedTag(id, 'original');
+  const before = h.mutableDatabaseSnapshot();
+  h.db.exec(`CREATE TEMP TRIGGER reject_tag BEFORE INSERT ON ${rejectTag}
+    BEGIN SELECT RAISE(ABORT, 'failed tag link'); END`);
+  try {
+    assert.throws(() => channels.setChannelTags(id, 'other,new'), /failed tag link/);
+    assert.deepEqual(h.mutableDatabaseSnapshot(), before);
+  } finally {
+    h.db.exec('DROP TRIGGER reject_tag');
+  }
+});
+
 test('manual, crawler and RSS share registration and only queue newly inserted IDs', async () => {
   const admin = h.seedUser({ role: 'admin' });
   const cookie = h.sessionCookie(admin).header;
