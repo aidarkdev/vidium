@@ -44,7 +44,8 @@ export function claimSql(group: Group, normalOnly: boolean): string {
       ${conflict}
       ${normalOnly ? 'AND priority = 0' : ''}
       ORDER BY priority DESC, created_at, id LIMIT 1
-  ) RETURNING id, type, payload, priority, (${markedDownload}) AS marked, ${jobYoutubeId} AS resource`;
+  ) RETURNING id, type, payload, priority, (${markedDownload}) AS marked,
+      CAST(${jobYoutubeId} AS TEXT) AS resource`;
 }
 
 const stmtComplete = db.prepare(`

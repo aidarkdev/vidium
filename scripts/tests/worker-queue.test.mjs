@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,6 +68,37 @@ test.beforeEach(() => {
     DELETE FROM channels WHERE id != 1;
     DELETE FROM sqlite_sequence WHERE name IN ('jobs', 'channels');
   `);
+});
+
+test('stage 8 bootstrap adds limits once and preserves pause and pending retries', () => {
+  db.exec(`DROP TABLE worker_limits;
+    INSERT INTO jobs(type,payload,priority,attempts)
+    VALUES ('download_video','{"youtubeId":"upgrade0001"}',10,2)`);
+  const before = db.prepare('SELECT * FROM jobs').all();
+  const bootstrap = () =>
+    execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', "import { db } from './src/lib/db.ts'; db.close()"],
+      { timeout: 5000 },
+    );
+  bootstrap();
+  db.exec('INSERT INTO worker_limits VALUES (1,0,0,1)');
+  const version = db.prepare('PRAGMA schema_version').get();
+  bootstrap();
+  assert.deepEqual(db.prepare('PRAGMA schema_version').get(), version);
+  assert.deepEqual(db.prepare('SELECT * FROM jobs').all(), before);
+  assert.equal(db.prepare('SELECT media_slots FROM worker_limits').get().media_slots, 0);
+  assert.throws(() => db.exec('UPDATE worker_limits SET ytdlp_limit=0'), /CHECK/);
+  db.exec('DELETE FROM worker_limits');
+});
+
+test('invalid JSON and out-of-range numeric resource keys cannot break the drain', () => {
+  const media = createTake('media');
+  for (const payload of ['{bad', '{"youtubeId":9223372036854775807}']) insertRawJob({ payload });
+  enqueue('download_audio', { youtubeId: 'legit000001' });
+  assert.equal(media().resource, null);
+  assert.equal(media().resource, '9223372036854775807');
+  assert.equal(media().resource, 'legit000001');
 });
 
 test('group claims use the ordered partial indexes on a large mixed queue', () => {

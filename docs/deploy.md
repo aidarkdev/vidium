@@ -228,6 +228,33 @@ have disabled delete buttons in `/admin`. For rollback deploy the previous check
 code and matching assets together with both services stopped. Corrected stale
 statuses persist; rolling back code does not restore deleted files or jobs.
 
+## Live download limits (stage 9)
+
+Use the full release with matching static assets and one worker. The idempotent
+bootstrap adds only `worker_limits` (one optional STRICT row); existing jobs,
+payloads and indexes remain compatible with stage 8. No unit, nginx or `.env`
+changes are needed. Start at **1/1/2** on the small host. In `/admin` check
+**Concurrent downloads** and refresh the status to see processing job counts.
+See [queue scheduling](server-runtime.md#queue-scheduling) for ranges, the
+two-second update cycle, proxy cooldown and the API.
+
+**Quick return:** use **Restore 1/1/2** and allow excess work to finish.
+Zero pauses new claims but does not cancel work or stop incoming requests.
+Changing capacity never deletes cookie copies. Preserve `catalog`, `media-1`,
+`media-2`, `media-3` jars and all `.sha256` files. Rotation follows the
+[seed procedure](#isolated-yt-dlp-cookies-stage-84); a dormant slot can donate
+a verified current-generation jar. Never edit a live jar.
+
+**Rollback to stage 8:** stop incoming requests, stop the worker gracefully and
+stop the server. Verify that no child processes remain, including detached
+yt-dlp and FFmpeg groups. Keep `KillMode=mixed`, `TimeoutStopSec=30min` and the
+`.worker-lock` file. Back up a consistent SQLite snapshot, the seed and the
+entire private cookie directory with checksums and permissions. Restore matching
+stage 8 code and static assets. Start one worker, then the server, and check queue
+and UI. Stage 8 ignores saved limits and **may resume paused groups**. Retain
+the new table and extra jars for a later upgrade. Restoring an older DB loses
+subsequent writes; do so only after explicitly accounting for that data loss.
+
 ## Three queue consumers (stage 8.5)
 
 Upgrade from 8.4 with the full deploy. Keep exactly one `vidium-worker`: its

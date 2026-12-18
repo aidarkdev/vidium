@@ -321,6 +321,46 @@ test('worker registry bounds live children, bypasses busy IDs and drains FIFO at
   assert.equal(await start('catalog'), paths[2]);
 });
 
+test('one permit serves both groups and recovers from a bounded tunnel outage', async (t) => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const registry = createRegistry('', '', true);
+  registry.setLimit(1);
+  for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) {
+    await assert.rejects(
+      registry.execute('catalog', async () => {
+        throw new Error('yt-dlp exited with code 1: proxy_connection_failed');
+      }),
+      /proxy_connection_failed/,
+    );
+    now += delay - 1;
+    assert.equal(registry.canStart(), false);
+    now++;
+    assert.equal(registry.canStart(), true);
+  }
+  const gate = Promise.withResolvers();
+  const probe = registry.execute('media-1', () => gate.promise);
+  assert.equal(registry.canStart(), false);
+  const starts = [];
+  async function group(slot) {
+    for (let i = 0; i < 3; i++) {
+      await registry.execute(slot, async () => starts.push(slot));
+    }
+  }
+  const catalog = group('catalog');
+  const media = group('media-2');
+  gate.resolve('ok');
+  await Promise.all([probe, catalog, media]);
+  assert.deepEqual(starts, ['catalog', 'media-2', 'catalog', 'media-2', 'catalog', 'media-2']);
+  await assert.rejects(
+    registry.execute('media-1', async () => {
+      throw new Error('yt-dlp exited with code 1: video_unavailable');
+    }),
+    /video_unavailable/,
+  );
+  assert.equal(registry.canStart(), true);
+});
+
 test('simultaneous initialization skips all busy donors and finds a dormant media-3 after restart', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vidium-donors-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
