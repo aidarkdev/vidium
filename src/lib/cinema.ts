@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
 import { config } from '../config.ts';
+import { mediaDirectory, mediaPath } from '../storage/paths.ts';
 import { db } from './db.ts';
 import { isValidUid } from './validation.ts';
 
@@ -13,7 +13,7 @@ export interface CinemaVideo {
 
 export function cinemaPath(uid: string): string {
   if (!isValidUid(uid)) throw new Error('invalid cinema UID');
-  return join(config.MEDIA_DIR, 'cinema', `${uid}.mp4`);
+  return mediaPath(config.MEDIA_DIR, 'cinema', uid);
 }
 
 export function getCinemaVideo(uid: string): CinemaVideo | undefined {
@@ -50,7 +50,7 @@ function missing(error: unknown): boolean {
 
 // Parents are operator-controlled. Reject a symlink at the cinema directory too.
 function trustedCinemaDirectory(): boolean {
-  return lstatSync(join(config.MEDIA_DIR, 'cinema')).isDirectory();
+  return lstatSync(mediaDirectory(config.MEDIA_DIR, 'cinema')).isDirectory();
 }
 
 export function cinemaFileReady(uid: string): boolean {

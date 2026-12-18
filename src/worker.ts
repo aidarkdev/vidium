@@ -34,7 +34,7 @@ import {
   removeShortFiles,
   finishShortCleanup,
 } from './lib/shorts-cleaner.ts';
-import { checkDisk, type DeletedFile } from './lib/disk.ts';
+import { checkDisk, type DeletedFile } from './storage/disk.ts';
 import { purgeExpired } from './lib/auth/sessions.ts';
 import {
   setVideoStatus,

@@ -1,5 +1,5 @@
 /**
- * disk-status.ts — reads media filesystem usage for admin UI.
+ * disk-status.ts — reads media filesystem usage for cleanup and the admin UI.
  */
 
 import { statfsSync } from 'node:fs';

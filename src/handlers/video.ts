@@ -9,6 +9,7 @@ import { canGuestAccessVideo, getGuestVisibleVideo } from '../lib/guest-access.t
 import { getVideoByUid } from '../lib/video-queries.ts';
 import { getOptionalSession, notFound, html, NO_STORE } from '../lib/http.ts';
 import { renderPlayerPage } from '../pages/player.ts';
+import { mediaRedirect } from '../storage/paths.ts';
 
 function accel(res: ServerResponse, path: string, contentType: string): void {
   res.writeHead(200, {
@@ -72,7 +73,7 @@ export function handleMediaVideo(
   if (!session && !canGuestAccessVideo(uid, 'video')) return notFound(res);
   const video = getVideoByUid(uid);
   if (!video) return notFound(res);
-  accel(res, `/protected_media/videos/${video.youtubeId}.mp4`, 'video/mp4');
+  accel(res, mediaRedirect('video', video.youtubeId), 'video/mp4');
 }
 
 export function handleMediaAudio(
@@ -86,7 +87,7 @@ export function handleMediaAudio(
   if (!session && !canGuestAccessVideo(uid, 'audio')) return notFound(res);
   const video = getVideoByUid(uid);
   if (!video) return notFound(res);
-  accel(res, `/protected_media/audio/${video.youtubeId}.m4a`, 'audio/mp4');
+  accel(res, mediaRedirect('audio', video.youtubeId), 'audio/mp4');
 }
 
 export function handleThumb(
@@ -99,5 +100,5 @@ export function handleThumb(
   if (!uid) return notFound(res);
   const video = session ? getVideoByUid(uid) : getGuestVisibleVideo(uid);
   if (!video) return notFound(res);
-  accel(res, `/protected_media/thumbs/${video.youtubeId}.jpg`, 'image/jpeg');
+  accel(res, mediaRedirect('thumb', video.youtubeId), 'image/jpeg');
 }

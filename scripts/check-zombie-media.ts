@@ -12,12 +12,7 @@ import { readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { config } from '../src/config.ts';
 import { db } from '../src/lib/db.ts';
-
-const MEDIA_DIRS = [
-  { kind: 'video', dir: 'videos', ext: '.mp4' },
-  { kind: 'audio', dir: 'audio', ext: '.m4a' },
-  { kind: 'thumb', dir: 'thumbs', ext: '.jpg' },
-] as const;
+import { downloadKinds, mediaDirectory, mediaExtension } from '../src/storage/paths.ts';
 
 type ZombieRow = {
   kind: string;
@@ -83,8 +78,9 @@ const knownIds = loadKnownYoutubeIds();
 const allZombies: ZombieRow[] = [];
 const allUnexpected: string[] = [];
 
-for (const { kind, dir, ext } of MEDIA_DIRS) {
-  const { zombies, unexpected } = scanDir(kind, join(config.MEDIA_DIR, dir), ext, knownIds);
+for (const kind of downloadKinds) {
+  const dir = mediaDirectory(config.MEDIA_DIR, kind);
+  const { zombies, unexpected } = scanDir(kind, dir, mediaExtension(kind), knownIds);
   allZombies.push(...zombies);
   allUnexpected.push(...unexpected);
 }

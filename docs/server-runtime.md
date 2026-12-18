@@ -420,6 +420,16 @@ File cleanup covers the first 14 days after marking, regardless of publication d
 
 ## Protected Media Flow
 
+All four kinds share `MEDIA_DIR`. The filesystem root is never part of an
+internal redirect. Cinema uses the public UID; downloaded files use the source ID.
+
+| Kind | Relative file | nginx `X-Accel-Redirect` |
+|---|---|---|
+| Video | `videos/<youtubeId>.mp4` | `/protected_media/videos/<youtubeId>.mp4` |
+| Audio | `audio/<youtubeId>.m4a` | `/protected_media/audio/<youtubeId>.m4a` |
+| Thumbnail | `thumbs/<youtubeId>.jpg` | `/protected_media/thumbs/<youtubeId>.jpg` |
+| Cinema | `cinema/<uid>.mp4` | `/protected_media/cinema/<uid>.mp4` |
+
 ### Private Cinema
 
 Cinema has its own `cinema_videos` table (`uid`, `title`, `created_at`) and no
@@ -466,13 +476,11 @@ Node -> responds with X-Accel-Redirect: /protected_media/.../{youtube_id}.*
 nginx -> internal /protected_media/ alias -> media file bytes
 ```
 
-Relevant Node handlers are in `src/handlers/video.ts`:
-
-```ts
-X-Accel-Redirect: /protected_media/videos/{youtube_id}.mp4
-X-Accel-Redirect: /protected_media/audio/{youtube_id}.m4a
-X-Accel-Redirect: /protected_media/thumbs/{youtube_id}.jpg
-```
+`src/storage/paths.ts` defines the layout for downloaders, cleanup, maintenance
+scripts and the handlers in `src/handlers/{video,cinema}.ts`. Disk usage
+(`src/storage/disk-status.ts`) is measured at `MEDIA_DIR`. Disk cleanup
+(`src/storage/disk.ts`) and admin media deletion target video and audio only;
+Shorts cleanup also removes thumbnails.
 
 `/protected_media/` must be `internal` in nginx so clients cannot bypass Node authorization.
 

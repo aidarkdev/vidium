@@ -13,6 +13,7 @@ import { MANUAL_CHANNEL_ID } from '../src/catalog/manual-channel.ts';
 import { config } from '../src/config.ts';
 import { db } from '../src/lib/db.ts';
 import { generateVideoUid } from '../src/lib/video-mutations.ts';
+import { mediaPath } from '../src/storage/paths.ts';
 
 const MEDIA_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
@@ -32,7 +33,7 @@ if (!title) {
   fail('missing title');
 }
 
-const filePath = `${config.MEDIA_DIR}/videos/${youtubeId}.mp4`;
+const filePath = mediaPath(config.MEDIA_DIR, 'video', youtubeId);
 if (!existsSync(filePath)) {
   fail(`missing file: ${filePath}`);
 }

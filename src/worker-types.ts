@@ -1,4 +1,4 @@
-import type { DeletedFile } from './lib/disk.ts';
+import type { DeletedFile } from './storage/disk.ts';
 import type { Job, EnqueueArgs, MetadataResult } from './queue/types.ts';
 import type { DownloadDependencies } from './downloader/processor.ts';
 import type { insertVideos } from './lib/video-mutations.ts';

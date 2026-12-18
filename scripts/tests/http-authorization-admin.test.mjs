@@ -691,6 +691,10 @@ test('admin deletes a video, its jobs and files', async () => {
   const audioPath = join(h.mediaDirectory, 'audio', `${video.youtubeId}.m4a`);
   await writeFile(videoPath, 'video');
   await writeFile(audioPath, 'audio');
+  const thumbnail = join(h.mediaDirectory, 'thumbs', `${video.youtubeId}.jpg`);
+  const neighbor = join(h.mediaDirectory, 'videos', 'deletevid02.mp4');
+  await writeFile(thumbnail, 'thumbnail');
+  await writeFile(neighbor, 'neighbor');
 
   assert.deepEqual(
     await h.readJson(
@@ -711,6 +715,8 @@ test('admin deletes a video, its jobs and files', async () => {
   );
   assert.equal(await h.fileExists(videoPath), false);
   assert.equal(await h.fileExists(audioPath), false);
+  assert.equal(await readFile(thumbnail, 'utf8'), 'thumbnail');
+  assert.equal(await readFile(neighbor, 'utf8'), 'neighbor');
   assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM videos').get().count, 0);
   assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count, 0);
 });

@@ -1,4 +1,5 @@
 import type { MediaStatus } from '../catalog/video-types.ts';
+import { mediaDirectory, mediaPath } from '../storage/paths.ts';
 import { refreshChapters, type ChapterDependencies } from './chapters.ts';
 import { checkMediaFile } from './output.ts';
 
@@ -11,8 +12,8 @@ export interface AudioDependencies extends ChapterDependencies {
 }
 
 export async function runAudioDownload(dependencies: AudioDependencies, youtubeId: string) {
-  const directory = `${dependencies.mediaDir}/audio`;
-  const destination = `${directory}/${youtubeId}.m4a`;
+  const directory = mediaDirectory(dependencies.mediaDir, 'audio');
+  const destination = mediaPath(dependencies.mediaDir, 'audio', youtubeId);
   dependencies.setAudioStatus(youtubeId, 'downloading');
   const duration = await dependencies.downloadAudio(youtubeId, directory);
   checkMediaFile(destination);

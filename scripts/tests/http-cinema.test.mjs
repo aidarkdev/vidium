@@ -251,11 +251,13 @@ test('unreadable files fail closed; unsafe directory and unlink errors preserve 
 });
 
 test('high disk usage cleanup removes YouTube cache but never cinema final or partial files', async () => {
-  const { checkDisk } = await import('../../src/lib/disk.ts');
+  const { checkDisk } = await import('../../src/storage/disk.ts');
   const movie = await create();
   await writeFile(movie.expectedPath, 'ready');
   await writeFile(`${movie.expectedPath}.part`, 'partial');
   const cached = join(h.mediaDirectory, 'videos', 'cachedvideo.mp4');
+  const thumbnail = join(h.mediaDirectory, 'thumbs', 'cachedvideo.jpg');
+  await writeFile(thumbnail, 'thumbnail');
   await writeFile(cached, 'YouTube cache');
   const deleted = [];
   try {
@@ -268,6 +270,7 @@ test('high disk usage cleanup removes YouTube cache but never cinema final or pa
   }
   assert.deepEqual(deleted, [{ youtubeId: 'cachedvideo', type: 'video' }]);
   assert.equal(await h.fileExists(cached), false);
+  assert.equal(await h.fileExists(thumbnail), true);
   assert.equal(await h.fileExists(movie.expectedPath), true);
   assert.equal(await h.fileExists(`${movie.expectedPath}.part`), true);
 });

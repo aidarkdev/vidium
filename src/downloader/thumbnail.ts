@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
+import { mediaPath } from '../storage/paths.ts';
 
 export interface ThumbnailDependencies {
   mediaDir: string;
@@ -8,7 +9,7 @@ export interface ThumbnailDependencies {
 }
 
 export async function runThumbnailDownload(dependencies: ThumbnailDependencies, youtubeId: string) {
-  const destination = `${dependencies.mediaDir}/thumbs/${youtubeId}.jpg`;
+  const destination = mediaPath(dependencies.mediaDir, 'thumb', youtubeId);
   const file = lstatSync(destination, { throwIfNoEntry: false });
   if (file?.isFile() && file.size > 0) return;
 

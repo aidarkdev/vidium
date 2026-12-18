@@ -9,7 +9,7 @@ const youtubeId = 'abcdefghijk';
 const secret = 'https://user:secret@example.org/?sig=private';
 
 async function fixture(t) {
-  const mediaDir = await mkdtemp(join(tmpdir(), 'vidium-downloader-'));
+  const mediaDir = await mkdtemp(join(tmpdir(), 'vidium downloader-'));
   t.after(() => rm(mediaDir, { recursive: true, force: true }));
   for (const folder of ['videos', 'audio', 'thumbs']) await mkdir(join(mediaDir, folder));
   const events = [];
