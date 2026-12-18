@@ -1,5 +1,5 @@
 import { db } from '../lib/db.ts';
-import type { WorkerLimits } from '../worker-types.ts';
+import type { WorkerLimits } from './types.ts';
 import { groups } from './schema.ts';
 
 export const defaultLimits: WorkerLimits = { media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 };

@@ -55,7 +55,13 @@ async function flushPromises() {
 }
 
 function job(id, type, payload) {
-  return { id, type, payload: typeof payload === 'string' ? payload : JSON.stringify(payload) };
+  const row = {
+    id,
+    type,
+    payload: typeof payload === 'string' ? payload : JSON.stringify(payload),
+  };
+  if (type.startsWith('download_')) row.resource = payload.youtubeId ?? null;
+  return row;
 }
 
 function createFakeDependencies(overrides = {}) {
@@ -591,21 +597,32 @@ test('crawl inserts new videos and creates thumbnail and enabled auto-download j
   assert.deepEqual(fake.calls.complete, [7]);
 });
 
-test('malformed JSON fails its job and the running drain continues instead of crashing', async () => {
-  const fake = createFakeDependencies();
+test('malformed JSON fails its job and the running drain continues instead of crashing', async (t) => {
+  const started = deferred();
+  const download = deferred();
+  const fake = createFakeDependencies({
+    downloadVideo(id, _dir, slot) {
+      started.resolve([id, slot]);
+      return download.promise;
+    },
+  });
   fake.queue.push(job(8, 'download_video', '{malformed'));
+  fake.queue.push(job(9, 'download_video', { youtubeId: 'afterfail01' }));
   const runtime = createWorkerRuntime(fake.dependencies);
+  t.after(() => {
+    download.reject(new Error('test download stopped'));
+    return runtime.stop('test');
+  });
 
   runtime.start();
-  await flushPromises();
+  assert.deepEqual(await started.promise, ['afterfail01', 'media-1']);
 
   assert.equal(fake.calls.fail.length, 1);
   assert.equal(fake.calls.fail[0].id, 8);
-  assert.match(fake.calls.fail[0].error, /JSON/);
+  assert.equal(fake.calls.fail[0].error, 'invalid job JSON');
+  assert.deepEqual(fake.calls.error, [['job 8 (download_video) failed:', 'invalid job JSON']]);
   assert.deepEqual(fake.calls.complete, []);
   assert.equal(fake.calls.fatal.length, 0);
-  assert.equal(fake.calls.take, 4);
-  await runtime.stop('test');
 });
 
 test('RSS continues after one channel fails and mutates data only for successful fetches', async () => {

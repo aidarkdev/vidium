@@ -254,7 +254,7 @@ Examples:
 `src/queue/types.ts` pairs each job type with its payload. `enqueue` accepts
 `{ channelId, url }` for crawls and `{ youtubeId }` for downloads. Metadata jobs
 also carry `{ youtubeId }` but go through `requestMetadata` for deduplication.
-These producer types do not validate stored JSON; consumers still parse it at runtime.
+These producer types do not validate stored JSON; the dispatcher parses it at runtime.
 
 One `vidium-worker` runs three independent consumers of the same SQLite queue:
 
@@ -287,8 +287,12 @@ video, protecting both final files, `.part`, fragments, `.ytdl`, `.remux` and ch
 updates. Thumbnails have a separate per-ID namespace. Blocked jobs retain their
 attempts and priority. Each group's slots share one priority counter.
 No transaction on the application database spans network requests or subprocesses.
-`src/queue/consumer.ts` owns group scheduling, job dispatch and the shared
-registry of active media and thumbnail jobs used by both cleaners.
+`src/queue/consumer.ts` schedules groups and protects claimed download IDs for
+both cleaners until execution settles. `src/queue/dispatcher.ts` validates the
+payload, routes a single job and records its outcome, leaving successful metadata
+completion to catalog ingestion. `src/worker.ts` binds each media slot to the
+same yt-dlp executor for downloads and chapters. Single-job runs and background
+drains use the same scheduler and dispatcher.
 
 Manual video and audio downloads and `fetch_metadata` have priority
 10. Existing jobs, crawls, thumbnails and automatic downloads start at 0. Within each

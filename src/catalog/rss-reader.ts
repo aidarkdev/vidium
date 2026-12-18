@@ -1,11 +1,25 @@
-import type { WorkerRuntimeDependencies } from '../worker-types.ts';
-import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
+import type { VideoEntry } from './video-types.ts';
+import {
+  ingestVideos,
+  type ChannelDownloadSettings,
+  type IngestionDependencies,
+} from './ingestion.ts';
 
-type RssReaderDependencies = IngestionDependencies &
-  Pick<
-    WorkerRuntimeDependencies,
-    'getRssChannels' | 'fetchFeed' | 'updateLastCrawled' | 'error' | 'sleep'
-  >;
+export interface RssChannel extends ChannelDownloadSettings {
+  id: number;
+  youtubeChannelId: string;
+}
+
+export interface PollDependencies {
+  getRssChannels(): RssChannel[];
+  error(...args: unknown[]): void;
+  sleep(ms: number): Promise<void>;
+}
+
+export interface RssReaderDependencies extends IngestionDependencies, PollDependencies {
+  fetchFeed(youtubeChannelId: string): Promise<VideoEntry[]>;
+  updateLastCrawled(channelId: number): void;
+}
 
 const RSS_CHANNEL_DELAY_MS = 1500;
 

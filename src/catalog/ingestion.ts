@@ -1,10 +1,22 @@
-import type { VideoEntry } from './video-types.ts';
-import type { ChannelDownloadSettings, WorkerRuntimeDependencies } from '../worker-types.ts';
+import type { MediaStatus, VideoEntry } from './video-types.ts';
+import type { EnqueueArgs } from '../queue/types.ts';
 
-export type IngestionDependencies = Pick<
-  WorkerRuntimeDependencies,
-  'insertVideos' | 'enqueue' | 'setVideoStatus' | 'setAudioStatus'
->;
+export interface ChannelDownloadSettings {
+  autoDownloadVideo: boolean;
+  autoDownloadAudio: boolean;
+}
+
+export interface IngestionDependencies {
+  insertVideos(
+    entries: VideoEntry[],
+    channelId: number,
+    sourceType: 'manual' | 'channel',
+    beforeCommit: (inserted: readonly string[]) => undefined,
+  ): string[];
+  enqueue(...args: EnqueueArgs): void;
+  setVideoStatus(youtubeId: string, status: MediaStatus): void;
+  setAudioStatus(youtubeId: string, status: MediaStatus): void;
+}
 
 type Source =
   | { type: 'manual'; channelId: number; beforeCommit: (inserted: boolean) => undefined }

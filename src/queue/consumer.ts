@@ -1,20 +1,20 @@
-import { runMetadata } from '../catalog/add-video.ts';
-import { runChannelCrawl } from '../catalog/crawler.ts';
-import { processDownload } from '../downloader/processor.ts';
-import { mediaSlots } from '../infrastructure/ytdlp-executor.ts';
-import type { Job } from './types.ts';
-import type { JobGroup, WorkerRuntimeDependencies, WorkerLimits } from '../worker-types.ts';
+import { isValidVideoId } from '../lib/validation.ts';
+import type { Job, JobGroup, WorkerLimits } from './types.ts';
 
-function parseJobPayload(payload: string) {
-  try {
-    return JSON.parse(payload);
-  } catch {
-    // JSON.parse errors can include fragments of the input.
-    throw new Error('invalid job JSON');
-  }
+export interface ConsumerDependencies {
+  createTake(group: JobGroup): () => Job | undefined;
+  readLimits(): WorkerLimits;
+  setYtdlpLimit(limit: number): void;
+  canStartYtdlp(): boolean;
+  error(...args: unknown[]): void;
+  fatal(error: unknown): void;
 }
 
-export function createConsumers(dependencies: WorkerRuntimeDependencies, stopping: () => boolean) {
+export function createConsumers(
+  dependencies: ConsumerDependencies,
+  stopping: () => boolean,
+  execute: (job: Job, index: number) => Promise<void>,
+) {
   const groups = ['catalog', 'media', 'thumbnail'] as const;
   const consumers = {
     catalog: dependencies.createTake('catalog'),
@@ -37,46 +37,14 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
     return false;
   }
 
-  async function processJob(job: Job, index: number): Promise<boolean> {
-    let resource: unknown;
+  async function run(job: Job, index: number): Promise<boolean> {
+    if (isValidVideoId(job.resource)) activeDownloads.set(job.id, job.resource);
     try {
-      const data = parseJobPayload(job.payload);
-      if (job.type === 'fetch_metadata') {
-        await runMetadata(dependencies, job.id, data?.youtubeId);
-        return true;
-      }
-      if (job.type === 'crawl_channel') {
-        await runChannelCrawl(dependencies, data);
-      } else {
-        if ('resource' in job && data?.youtubeId !== job.resource)
-          throw new Error('invalid video ID');
-        resource = job.resource;
-        activeDownloads.set(job.id, data?.youtubeId);
-        const slot = mediaSlots[index];
-        await processDownload(
-          {
-            ...dependencies,
-            downloadVideo: (id, dir) => dependencies.downloadVideo(id, dir, slot),
-            downloadAudio: (id, dir) => dependencies.downloadAudio(id, dir, slot),
-            fetchChapters: (id) => dependencies.fetchChapters(id, slot),
-          },
-          { type: job.type, youtubeId: data?.youtubeId },
-        );
-      }
-      dependencies.complete(job.id);
-    } catch (err) {
-      const msg =
-        job.type === 'fetch_metadata'
-          ? 'metadata_failed'
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      dependencies.fail(job.id, msg, resource);
-      dependencies.error(`job ${job.id} (${job.type}) failed:`, msg);
+      await execute(job, index);
+      return true;
     } finally {
       activeDownloads.delete(job.id);
     }
-    return true;
   }
 
   function fill(group: JobGroup, once = false): Promise<boolean> | undefined {
@@ -89,7 +57,7 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
       if (!job) break;
       let index = 0;
       while (pool.has(index)) index++;
-      const work = processJob(job, index).finally(() => pool.delete(index));
+      const work = run(job, index).finally(() => pool.delete(index));
       pool.set(index, work);
       if (once) return work;
       work
