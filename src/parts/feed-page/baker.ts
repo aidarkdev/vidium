@@ -1,12 +1,6 @@
 import { MANUAL_CHANNEL_ID } from '../../catalog/manual-channel.ts';
-import {
-  getAllChannels,
-  getAllTags,
-  getChannelById,
-  getGuestVisibleChannels,
-  getGuestVisibleTags,
-  getTagLabel,
-} from '../../lib/channel.ts';
+import { getAllChannels, getChannelById, getGuestVisibleChannels } from '../../catalog/channels.ts';
+import { getAllTags, getGuestVisibleTags, getTagLabel } from '../../catalog/tags.ts';
 import {
   FEED_TAG_ALL,
   FEED_TAG_MANUAL,

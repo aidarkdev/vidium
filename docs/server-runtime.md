@@ -156,26 +156,34 @@ Use the shared helpers by route type:
 
 Non-admin HTML admin routes respond with `403 Forbidden`. Non-admin admin API routes respond with JSON `403 { "error": "forbidden" }`.
 
-Admin-only routes:
+`GET /admin` uses `src/handlers/admin.ts` (guest redirect to `/login`, user
+403, admin 200 HTML). The JSON handlers below live in `src/handlers/admin/`.
+All require admin (guest 401, user 403). GET takes no body and skips CSRF;
+POST checks Origin before reading the [JSON fields](#api-request-flow).
+Success is 200 with `ok: true` plus the fields shown unless noted.
+See also [Cinema](#private-cinema) for its separate admin handlers.
 
-- `GET /admin`
-- `POST /api/channel`
-- `POST /api/video`
-- `GET /api/admin/video/job/:id`
-- `POST /api/channel/display-name`
-- `POST /api/channel/tags`
-- `POST /api/channel/auto-download`
-- `POST /api/channel/guest-visible`
-- `POST /api/channel/rss-enabled`
-- `POST /api/channel/reorder`
-- `POST /api/tag/reorder`
-- `POST /api/tag/delete`
-- `POST /api/admin/video/files/delete`
-- `POST /api/admin/video/delete`
-- `POST /api/admin/job/delete`
-- `POST /api/admin/video/status/reset`
-- `POST /api/admin/user/role`
-- `GET`, `POST /api/admin/worker-limits`
+| Method and path under `/api/` | Module / export | Response fields and exceptions |
+| --- | --- | --- |
+| POST `channel` | channels / `handleAddChannel` | `status` (`added` with `channelId`, or `exists`) |
+| POST `channel/display-name` | channels / `handleSetChannelDisplayName` | `saved` |
+| POST `channel/tags` | channels / `handleSetChannelTags` | `saved`, normalized `tags` |
+| POST `channel/auto-download` | channels / `handleSetChannelAutoDownload` | `saved`, `type`, `enabled` |
+| POST `channel/guest-visible` | channels / `handleSetChannelGuestVisible` | `saved`, `enabled` |
+| POST `channel/rss-enabled` | channels / `handleSetChannelRssEnabled` | `saved`, `enabled` |
+| POST `channel/reorder` | channels / `handleReorderChannel` | `moved` |
+| POST `tag/reorder` | channels / `handleReorderTag` | `moved` |
+| POST `tag/delete` | channels / `handleDeleteTag` | `deleted`, `tag` |
+| POST `video` | media / `handleAddVideo` | `status` (`exists`, or 202 `queued` with `youtubeId`, `jobId`) |
+| GET `admin/video/job/:id` | media / `handleVideoJob` | [Metadata status](#manual-video-registration); 400 invalid ID, 404 missing or non-metadata job |
+| POST `admin/video/files/delete` | media / `handleAdminDeleteVideoFiles` | `videoDeleted`, `audioDeleted`; 409 busy, 500 file error |
+| POST `admin/video/delete` | media / `handleAdminDeleteVideo` | `videoDeleted`, `audioDeleted`, `videoRemoved`, `jobsRemoved`; 409 busy, 500 file error |
+| POST `admin/job/delete` | media / `handleAdminDeleteJob` | `deleted`, `resetStatus`; 409 busy |
+| POST `admin/video/status/reset` | media / `handleAdminResetVideoStatus` | `jobsRemoved`, `resetStatus`; 404 missing video, 409 busy |
+| GET `admin/worker-limits` | worker / `handleWorkerLimits` | `limits`, `processing` |
+| POST `admin/worker-limits` | worker / `handleSetWorkerLimits` | `limits`, `processing` |
+| POST `admin/shorts-cleaner` | worker / `handleSetShortsCleaner` | `enabled` |
+| POST `admin/user/role` | users / `handleAdminSetUserRole` | `saved`; 403 self-demotion |
 
 Guest-visible routes:
 

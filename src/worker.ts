@@ -49,7 +49,7 @@ import {
   getRssChannels,
   updateChannelYoutubeId,
   updateLastCrawled,
-} from './lib/channel.ts';
+} from './catalog/channels.ts';
 import { remuxAudio } from './infrastructure/ffmpeg.ts';
 import { mediaSlots } from './infrastructure/ytdlp-executor.ts';
 import type { DownloadDependencies } from './downloader/processor.ts';

@@ -41,25 +41,29 @@ import {
 } from './handlers/api-feed.ts';
 import {
   handleAddChannel,
-  handleAddVideo,
-  handleVideoJob,
   handleSetChannelDisplayName,
   handleSetChannelAutoDownload,
   handleSetChannelGuestVisible,
   handleSetChannelRssEnabled,
-  handleSetShortsCleaner,
-  handleWorkerLimits,
-  handleSetWorkerLimits,
   handleSetChannelTags,
   handleDeleteTag,
   handleReorderTag,
   handleReorderChannel,
+} from './handlers/admin/channels.ts';
+import {
+  handleAddVideo,
+  handleVideoJob,
   handleAdminDeleteVideoFiles,
   handleAdminDeleteVideo,
   handleAdminDeleteJob,
   handleAdminResetVideoStatus,
-  handleAdminSetUserRole,
-} from './handlers/api-admin.ts';
+} from './handlers/admin/media.ts';
+import { handleAdminSetUserRole } from './handlers/admin/users.ts';
+import {
+  handleSetShortsCleaner,
+  handleWorkerLimits,
+  handleSetWorkerLimits,
+} from './handlers/admin/worker.ts';
 
 type RouteMethod = 'get' | 'post';
 

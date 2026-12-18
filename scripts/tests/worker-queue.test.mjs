@@ -40,7 +40,7 @@ const {
   getJobAdminById,
 } = await import('../../src/queue/repository.ts');
 const { deleteJobById, deleteMedia, resetMedia } = await import('../../src/queue/admin.ts');
-const { getRssChannels } = await import('../../src/lib/channel.ts');
+const { getRssChannels } = await import('../../src/catalog/channels.ts');
 
 function jobs() {
   return db
