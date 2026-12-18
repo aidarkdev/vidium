@@ -80,15 +80,15 @@ function itemHtml(item, state) {
 }
 
 export function itemsHtml(state) {
-  if (state.storageError) {
-    return `<p class="media-queue-message media-queue-error">
+  const error = state.storageError
+    ? `<p class="media-queue-message media-queue-error">
       ${htmlEscape(state.labels.storageError)}
-    </p>`;
-  }
+    </p>`
+    : '';
   if (!state.items.length) {
-    return `<p class="media-queue-message">${htmlEscape(state.labels.empty)}</p>`;
+    return error || `<p class="media-queue-message">${htmlEscape(state.labels.empty)}</p>`;
   }
-  return `<ul class="media-queue-list">
+  return `${error}<ul class="media-queue-list">
     ${state.items.map((item) => itemHtml(item, state)).join('')}
   </ul>`;
 }

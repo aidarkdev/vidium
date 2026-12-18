@@ -105,7 +105,7 @@ Production browser assets live under `<app>/deploy/`, prepared by `scripts/prepa
 
 - Logical path `/engine/core.js` → hashed file under `deploy/engine/`.
 - `/parts/<name>/index.js`, `template.js`, `handlers.js` → hashed files under `deploy/parts/<name>/`.
-- `/static/` CSS and icons → hashed files under `deploy/static/`.
+- `/static/` CSS, icons and shared browser modules → hashed files under `deploy/static/`.
 - `/parts/<name>/baker.ts` stays in `src/parts/` — server-only, never deployed to `deploy/`.
 
 nginx serves `deploy/` with `Cache-Control: public, max-age=31536000, immutable`. When content changes, the hash (and URL) changes, so browsers fetch fresh files.
@@ -113,6 +113,15 @@ nginx serves `deploy/` with `Cache-Control: public, max-age=31536000, immutable`
 **Local development:** without `deploy/asset-manifest.json`, the server falls back to unhashed logical paths (`/engine/core.js`, etc.). Point nginx at `src/` for local static serving, or use a one-off `prepare-static` + copy to `deploy/` to test production URLs.
 
 If a hashed asset returns 404, restarting Node will not fix it — run `scripts/deploy-static.sh` or check nginx aliases point to `deploy/`.
+
+`/static/js/media-queue.js` owns the browser queue (`vidium:media-queue:v1`).
+The feed and queue panel keep the newest entry per media kind and public UID.
+After `/api/status` returns, the panel rereads storage and updates only pending
+entries whose `addedAt`, optional `entryId` and status still match the request.
+New entries get a random ID so re-adding within the same millisecond is safe.
+If storage fails, the panel keeps the last known list and continues polling
+pending entries. An accepted download stays active. Roll back the assets and manifest
+together without clearing the queue.
 
 Verify static module delivery after nginx changes:
 

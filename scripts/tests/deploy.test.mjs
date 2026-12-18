@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,6 +7,43 @@ import { test } from 'node:test';
 
 const deploy = await readFile(new URL('../deploy.sh', import.meta.url), 'utf8');
 const remote = deploy.split("<<'REMOTE'\n")[1].split('\nREMOTE')[0];
+
+test('static build shares the hashed queue module and invalidates its importers', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-assets-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const path of ['scripts/prepare-static.ts', 'src/engine', 'src/parts', 'src/static']) {
+    await cp(new URL(`../../${path}`, import.meta.url), join(dir, path), { recursive: true });
+  }
+  const queue = '/static/js/media-queue.js';
+  const parts = ['feed-card-pager', 'media-queue', 'nav-controls'];
+  async function build(name) {
+    const out = join(dir, name);
+    const result = spawnSync(process.execPath, ['scripts/prepare-static.ts', '--out', out], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const manifest = JSON.parse(await readFile(join(out, 'asset-manifest.json'), 'utf8'));
+    assert.match(manifest[queue], /^\/static\/js\/media-queue\.[a-f0-9]{8}\.js$/);
+    await readFile(join(out, manifest[queue]));
+    assert.ok(!(await readdir(out, { recursive: true })).some((file) => file.endsWith('.ts')));
+    for (const part of parts) {
+      const handler = await readFile(join(out, manifest[`/parts/${part}/handlers.js`]), 'utf8');
+      assert.ok(handler.includes(`../..${manifest[queue]}`));
+    }
+    return manifest;
+  }
+  const before = await build('before');
+  await appendFile(join(dir, 'src', queue), '\n// changed\n');
+  const after = await build('after');
+  assert.notEqual(before[queue], after[queue]);
+  for (const part of parts) {
+    for (const file of ['handlers.js', 'index.js']) {
+      const path = `/parts/${part}/${file}`;
+      assert.notEqual(before[path], after[path]);
+    }
+  }
+});
 
 async function checkRestart(t, failures, workerReady = true, inactive = '') {
   const directory = await mkdtemp(join(tmpdir(), 'vidium-deploy-test-'));

@@ -1,53 +1,14 @@
+import {
+  QUEUE_ITEM_ADDED_EVENT,
+  mergeQueueStatuses,
+  pendingStatuses,
+  readQueue,
+  removeQueueItem,
+} from '../../static/js/media-queue.js';
 import { itemsHtml } from './template.js';
 
-const STORAGE_KEY = 'vidium:media-queue:v1';
 const QUEUE_KNOWN_STORAGE_KEY = 'vidium:media-queue-known:v1';
-const QUEUE_ITEM_ADDED_EVENT = 'vidium:media-queue-item-added';
 const QUEUE_HINT_DURATION_MS = 5000;
-const UID_RE = /^[A-Za-z0-9_-]{16,22}$/;
-const pendingStatuses = new Set(['queued', 'downloading']);
-
-function normalizeItem(value) {
-  if (!value || typeof value !== 'object') return null;
-  if (!UID_RE.test(value.uid) || !['video', 'audio'].includes(value.type)) return null;
-
-  return {
-    uid: value.uid,
-    type: value.type,
-    title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : value.uid,
-    status: typeof value.status === 'string' && value.status ? value.status : 'none',
-    addedAt: Number.isFinite(value.addedAt) ? value.addedAt : 0,
-  };
-}
-
-function normalizeItems(values) {
-  if (!Array.isArray(values)) return [];
-  const byKey = new Map();
-  for (const value of values) {
-    const item = normalizeItem(value);
-    if (!item) continue;
-    const key = `${item.type}:${item.uid}`;
-    const current = byKey.get(key);
-    if (!current || current.addedAt <= item.addedAt) byKey.set(key, item);
-  }
-  return [...byKey.values()].sort((a, b) => b.addedAt - a.addedAt);
-}
-
-function readItems() {
-  let raw;
-  try {
-    raw = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return { items: [], storageError: true };
-  }
-
-  if (!raw) return { items: [], storageError: false };
-  try {
-    return { items: normalizeItems(JSON.parse(raw)), storageError: false };
-  } catch {
-    return { items: [], storageError: false };
-  }
-}
 
 function queueIsKnown(part) {
   if (part.private.queueKnown) return true;
@@ -74,6 +35,11 @@ function acknowledgeQueue(part) {
   clearQueueHintTimer(part);
 }
 
+function queueState(result) {
+  if (result.error) return { storageError: true };
+  return { items: result.items, storageError: false };
+}
+
 function stopPolling(part) {
   clearTimeout(part.private.pollTimer);
   part.private.pollTimer = null;
@@ -81,17 +47,13 @@ function stopPolling(part) {
   part.private.pollAbort = null;
 }
 
-function pendingIds(part) {
-  return [
-    ...new Set(
-      part.state.items.filter((item) => pendingStatuses.has(item.status)).map((item) => item.uid),
-    ),
-  ];
+function isPending(item) {
+  return pendingStatuses.has(item.status);
 }
 
 function schedulePoll(part, delay) {
-  if (part.private.destroyed) return;
-  clearTimeout(part.private.pollTimer);
+  if (part.private.destroyed || !part.state.open || !part.state.items.some(isPending)) return;
+  if (part.private.pollTimer || part.private.pollAbort) return;
   part.private.pollTimer = setTimeout(() => {
     part.private.pollTimer = null;
     void poll(part);
@@ -99,27 +61,27 @@ function schedulePoll(part, delay) {
 }
 
 async function poll(part) {
-  if (part.private.destroyed || !part.state.open) return;
-  const ids = pendingIds(part);
-  if (!ids.length) return;
-
-  part.private.pollAbort?.abort();
-  part.private.pollAbort = new AbortController();
+  const requested = part.state.items.filter(isPending);
+  if (!requested.length) return;
+  const ids = [...new Set(requested.map((item) => item.uid))];
+  const controller = new AbortController();
+  part.private.pollAbort = controller;
 
   try {
     const params = new URLSearchParams({ ids: ids.join(',') });
-    const res = await fetch(`/api/status?${params}`, { signal: part.private.pollAbort.signal });
+    const res = await fetch(`/api/status?${params}`, { signal: controller.signal });
     if (!res.ok) throw new Error('request failed');
     const statuses = await res.json();
-    let changed = false;
-    const items = part.state.items.map((item) => {
-      const status = statuses[item.uid]?.[item.type];
-      if (typeof status !== 'string' || status === item.status) return item;
-      changed = true;
-      return { ...item, status };
-    });
+    if (controller.signal.aborted) return;
+    const next = queueState(mergeQueueStatuses(requested, statuses));
     part.private.pollErrorReported = false;
-    if (changed) part.set('items', items);
+    if (
+      next.storageError ||
+      part.state.storageError ||
+      JSON.stringify(next.items) !== JSON.stringify(part.state.items)
+    ) {
+      part.set(next);
+    }
   } catch (error) {
     if (error?.name === 'AbortError') return;
     if (!part.private.pollErrorReported) {
@@ -127,8 +89,8 @@ async function poll(part) {
       part.private.pollErrorReported = true;
     }
   } finally {
-    part.private.pollAbort = null;
-    if (!part.private.destroyed && part.state.open && pendingIds(part).length) {
+    if (part.private.pollAbort === controller) {
+      part.private.pollAbort = null;
       schedulePoll(part, 5000);
     }
   }
@@ -137,14 +99,8 @@ async function poll(part) {
 export default {
   events: {
     'click [data-action="open"]': (part) => {
-      const stored = readItems();
       acknowledgeQueue(part);
-      part.set({
-        items: stored.items,
-        storageError: stored.storageError,
-        queueHintActive: false,
-        open: true,
-      });
+      part.set({ ...queueState(readQueue()), queueHintActive: false, open: true });
     },
     'click [data-action="close"]': (part) => {
       part.set('open', false);
@@ -152,23 +108,17 @@ export default {
     'click [data-action="remove"]': (part, event) => {
       const button = event.target.closest('[data-action="remove"]');
       const { uid, type } = button.dataset;
-      part.set(
-        'items',
-        part.state.items.filter((item) => item.uid !== uid || item.type !== type),
-      );
+      const target = part.state.items.find((item) => item.uid === uid && item.type === type);
+      if (target) part.set(queueState(removeQueueItem(target)));
     },
   },
   state: {
-    items: (part, items) => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-      } catch {
-        if (!part.state.storageError) part.set('storageError', true);
-      }
-      part.refs.items.innerHTML = itemsHtml(part.state);
-    },
     storageError: (part) => {
       part.refs.items.innerHTML = itemsHtml(part.state);
+    },
+    items: (part) => {
+      part.refs.items.innerHTML = itemsHtml(part.state);
+      schedulePoll(part, 0);
     },
     queueHintActive: (part, active) => {
       part.refs.openButton.classList.toggle('media-queue-open-hint', active);
@@ -185,6 +135,7 @@ export default {
   },
   onMount: (part) => {
     part.private.onQueueItemAdded = () => {
+      if (part.state.open) part.set(queueState(readQueue()));
       if (queueIsKnown(part)) return;
       clearQueueHintTimer(part);
       part.set('queueHintActive', true);

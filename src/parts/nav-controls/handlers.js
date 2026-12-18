@@ -1,6 +1,5 @@
+import { MEDIA_QUEUE_STORAGE_KEY } from '../../static/js/media-queue.js';
 import { fieldClass } from './template.js';
-
-const MEDIA_QUEUE_STORAGE_KEY = 'vidium:media-queue:v1';
 
 function setMsg(part, prefix, message, status) {
   part.set({ [`${prefix}Msg`]: message, [`${prefix}MsgStatus`]: status });
