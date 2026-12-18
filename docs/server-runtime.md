@@ -237,6 +237,32 @@ for future consumers. The sequential worker handles all five types, including
 `fetch_metadata` at priority 10. Only the worker invokes yt-dlp and reads its cookie
 file setting. The HTTP process does not import the process or yt-dlp adapters.
 
+### yt-dlp executors
+
+The single worker owns two independent executors. `catalog` runs channel crawls
+and `fetchMeta`; `media-1` runs video, audio and chapter requests. Each serializes
+calls until subprocess cleanup completes, including timeout and error paths.
+This is an in-process guarantee: run only one worker. Queue consumption is still
+sequential. RSS, thumbnails and FFmpeg do not acquire an executor.
+
+yt-dlp runs with `--ignore-config` so local configuration cannot introduce a
+shared cookie jar. With empty `YTDLP_COOKIES` there is no cookie argument or
+cookie file access. Otherwise the configured path is a read-only seed. Each slot
+gets a stable writable `<slot>.txt` under `ytdlp-cookies/` next to the database.
+Each call prefers its own verified jar, then a snapshot of the idle peer's jar,
+then the seed. Selection and atomic copying finish before yielding to another
+executor. A busy peer is excluded until child cleanup and fingerprinting finish.
+The worker checks the Netscape header and seven tab-separated fields of every
+cookie, including `#HttpOnly_` entries. At least one cookie is required.
+This verifies structure, not whether the remote session is still valid.
+
+`seed.sha256` records the last valid seed generation. A new valid seed invalidates
+older copies, even if it disappears before the second slot runs. Each private
+`.txt.sha256` binds the jar to that generation at initialization and after a
+successful process run. Missing or malformed seeds do not invalidate working
+copies. Without a usable jar or seed the call fails with a fixed diagnostic
+rather than silently running anonymously.
+
 ### Manual video registration
 
 `POST /api/video` requires an admin session, same-origin CSRF validation and a

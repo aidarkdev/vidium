@@ -45,7 +45,7 @@ at application startup.
 | `DISK_LOW_WATERMARK` | Yes | `0.60` | Cleanup target from `0` to `1`. Must be lower than the high watermark. |
 | `YTDLP_PROXY` | No | Empty | Optional SOCKS/HTTP proxy used by yt-dlp. |
 | `PROXY_STATUS_PATH` | With proxy | `<app>/data/proxy-status.json` | Status file written by the proxy-check timer; required when `YTDLP_PROXY` is set. |
-| `YTDLP_COOKIES` | No | Empty | Optional cookies file for age-restricted content. |
+| `YTDLP_COOKIES` | No | Empty | Optional Netscape cookies seed (regular file, `0600`, outside `ytdlp-cookies/`). The worker reads it and maintains separate writable copies beside `DB_PATH`. See [rotation and rollback](docs/deploy.md#isolated-yt-dlp-cookies-stage-84). |
 | `CRAWL_INITIAL` | Yes | `15` | Positive integer limiting the first explicit channel crawl. |
 | `INVITE_CODE` | Yes | Randomly generated | Secret required for registration. Keep it private. |
 | `SESSION_MAX_AGE` | Yes | `604800000` | Positive integer session lifetime in milliseconds. |

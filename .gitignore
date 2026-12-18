@@ -1,6 +1,8 @@
 .env
 .claude/
 data/
+cookies.txt
+ytdlp-cookies/
 media/
 .codex
 tmp/

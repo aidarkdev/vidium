@@ -1,0 +1,166 @@
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+
+type Slot = 'catalog' | 'media-1';
+
+// Bound synchronous reads on the worker's event loop, even for a misconfigured path.
+const maxCookieBytes = 8 * 1024 ** 2;
+
+const busy = new Set<string>();
+
+function validJar(data: Buffer): boolean {
+  const lines = data.toString('utf8').split(/\r?\n/);
+  if (!/^# (?:Netscape )?HTTP Cookie File$/.test(lines[0])) return false;
+  let found = false;
+  for (const line of lines) {
+    if (!line.trim() || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+    const fields = line.replace(/^#HttpOnly_/, '').split('\t');
+    if (fields.length !== 7 || line.includes('\0')) return false;
+    const [domain, subdomains, path, secure, expiry, name] = fields;
+    if (!domain || /\s/.test(domain) || !path.startsWith('/') || !name) return false;
+    if (!['TRUE', 'FALSE'].includes(subdomains) || !['TRUE', 'FALSE'].includes(secure))
+      return false;
+    if (domain.startsWith('.') !== (subdomains === 'TRUE') || !/^\d*$/.test(expiry)) return false;
+    found = true;
+  }
+  return found;
+}
+
+function readSeed(source: string, dir: string) {
+  let parent: string;
+  try {
+    parent = realpathSync(dirname(source));
+  } catch {
+    return;
+  }
+  if (parent === dir) throw new Error('unsafe cookie source');
+  try {
+    const stat = lstatSync(source);
+    if (!stat.isFile() || stat.size > maxCookieBytes) return;
+    const data = readFileSync(source);
+    if (validJar(data)) return data;
+  } catch {
+    // A missing or unreadable template must not disable an existing session.
+  }
+}
+
+function fingerprint(generation: string, jar: Buffer) {
+  return createHash('sha256').update(generation).update(jar).digest('hex');
+}
+
+function privateFile(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxCookieBytes) {
+    throw new Error('unsafe cookie file');
+  }
+  chmodSync(path, 0o600);
+  return readFileSync(path);
+}
+
+function replace(path: string, data: Buffer | string) {
+  const tmp = `${path}.tmp`;
+  if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
+  try {
+    writeFileSync(tmp, data, { flag: 'wx', mode: 0o600 });
+    renameSync(tmp, path);
+  } finally {
+    if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
+  }
+}
+
+function currentJar(path: string, generation: string) {
+  const jar = privateFile(path);
+  if (
+    jar &&
+    validJar(jar) &&
+    privateFile(`${path}.sha256`)?.toString('utf8') === fingerprint(generation, jar)
+  ) {
+    return jar;
+  }
+}
+
+function idleJar(path: string, generation: string) {
+  if (busy.has(path)) return;
+  try {
+    return currentJar(path, generation);
+  } catch {
+    // An inaccessible peer is not a usable donor.
+    return;
+  }
+}
+
+function prepare(slot: Slot, dbPath: string, source: string) {
+  const root = join(dirname(dbPath), 'ytdlp-cookies');
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (!lstatSync(root).isDirectory()) throw new Error('unsafe cookie directory');
+  const dir = realpathSync(root);
+  const path = join(dir, `${slot}.txt`);
+  if (busy.has(path)) throw new Error('cookie jar in use');
+  chmodSync(dir, 0o700);
+  const seed = readSeed(source, dir);
+  // Remember rotation even if the seed disappears before the other slot runs.
+  const marker = join(dir, 'seed.sha256');
+  const previous = privateFile(marker)?.toString('utf8');
+  const generation = seed ? createHash('sha256').update(seed).digest('hex') : previous;
+  if (!generation) throw new Error('no cookie generation');
+  if (generation !== previous) replace(marker, generation);
+  const peer = join(dir, slot === 'catalog' ? 'media-1.txt' : 'catalog.txt');
+  const stamp = `${path}.sha256`;
+  if (!currentJar(path, generation)) {
+    const replacement = idleJar(peer, generation) ?? seed;
+    if (!replacement) throw new Error('no usable cookies');
+    replace(path, replacement);
+    replace(stamp, fingerprint(generation, replacement));
+  }
+  return {
+    path,
+    save() {
+      const updated = privateFile(path);
+      if (updated && validJar(updated)) replace(stamp, fingerprint(generation, updated));
+    },
+  };
+}
+
+function cookieOperation<T>(operation: () => T) {
+  try {
+    return operation();
+  } catch {
+    // Filesystem errors contain paths. Never propagate them to logs or jobs.
+    throw new Error('yt-dlp cookies unavailable');
+  }
+}
+
+/** One instance per slot in the single worker. Hold the slot through child cleanup. */
+export function createExecutor(slot: Slot, dbPath: string, source: string) {
+  let tail = Promise.resolve();
+  return function execute(run: (cookies?: string) => Promise<string>) {
+    const result = tail.then(async () => {
+      if (!source) return run();
+      const cookies = cookieOperation(() => prepare(slot, dbPath, source));
+      busy.add(cookies.path);
+      try {
+        const output = await run(cookies.path);
+        cookieOperation(cookies.save);
+        return output;
+      } finally {
+        busy.delete(cookies.path);
+      }
+    });
+    tail = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  };
+}
