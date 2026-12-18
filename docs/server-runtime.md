@@ -212,7 +212,31 @@ engine -> mount(part, { id, microState }) -> part template creates DOM
 
 ## API Request Flow
 
-API requests are proxied to Node. API handlers may read JSON bodies, perform CSRF/session checks, modify DB state, enqueue jobs, and return JSON.
+nginx proxies API requests to Node. JSON POST handlers check required sessions
+and roles before CSRF, then read the body. A mismatched Origin returns 403;
+an absent Origin is accepted. `readBody` closes the connection above 8192 bytes.
+Within that limit, `readJsonObject` returns HTTP 400 `invalid json` for empty
+or malformed JSON and `invalid request` for non-objects, including arrays and
+`null`. Fields are scalars. Extra keys are ignored except on **exact** routes.
+Invalid fields return 400 `invalid request` unless noted below.
+
+| POST path under `/api/` | Access | Required fields and exceptions |
+| --- | --- | --- |
+| `download`, `play` | Guest-visible or session | Public `uid`; `type` (download) or `kind` (play): `video` or `audio` |
+| `sidebar/mode` | Session | `mode`: `channels` or `tags` |
+| `feed/politics` | Session | **Exact** boolean `showPolitics` |
+| `channel` | Admin | Channel `url` (`invalid channel URL …`); optional strings `tags`, `displayName` default to empty when omitted or null |
+| `video` | Admin | Video `url` (`invalid YouTube video URL`) |
+| `channel/display-name`, `channel/tags` | Admin | Integer `channelId` > 1 and string `displayName` or `tags`, respectively |
+| `channel/guest-visible`, `channel/rss-enabled`, `channel/auto-download` | Admin | Integer `channelId` > 1 and boolean `enabled`; auto-download also requires `type`: `video` or `audio` |
+| `channel/reorder`, `tag/reorder` | Admin | Integer `channelId` > 1 or normalized `tag`, respectively; `direction`: `up` or `down` |
+| `tag/delete` | Admin | Normalized `tag` |
+| `admin/video/files/delete`, `admin/video/delete`, `admin/video/status/reset` | Admin | Valid `youtubeId` |
+| `admin/job/delete` | Admin | Positive safe integer `jobId` |
+| `admin/user/role` | Admin | Integer `userId` and `role`: `admin` or `user` |
+| `admin/shorts-cleaner` | Admin | **Exact** boolean `enabled` |
+| `admin/worker-limits` | Admin | **Exact** integers `media_slots`, `thumbnail_slots` (0–3), `ytdlp_limit` (1–4) |
+| `admin/cinema/video`, `admin/cinema/video/delete` | Admin | **Exact** nonempty trimmed `title` (≤300 characters) or public `uid`, respectively (`invalid_input` for field errors) |
 
 Examples:
 

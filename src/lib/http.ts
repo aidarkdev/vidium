@@ -68,6 +68,33 @@ export function readBody(req: IncomingMessage, maxBytes = 8192): Promise<string>
   });
 }
 
+/** On failure the response is handled or the connection is closed. */
+export async function readJsonObject(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<Record<string, unknown> | undefined> {
+  let body: string;
+  try {
+    body = await readBody(req);
+  } catch {
+    if (!req.destroyed && !res.destroyed) json(res, 400, { error: 'invalid request' });
+    return;
+  }
+
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    json(res, 400, { error: 'invalid json' });
+    return;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    json(res, 400, { error: 'invalid request' });
+    return;
+  }
+  return data as Record<string, unknown>;
+}
+
 export function parseForm(body: string): Record<string, string> {
   return Object.fromEntries(
     body

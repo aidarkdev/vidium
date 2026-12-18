@@ -1,7 +1,7 @@
 /** API handlers for media queueing and play statistics. */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkCsrf, getOptionalSession, json, readBody } from '../lib/http.ts';
+import { checkCsrf, getOptionalSession, json, readJsonObject } from '../lib/http.ts';
 import { getTrustedClientIp } from '../lib/client-ip.ts';
 import { requestMedia } from '../queue/repository.ts';
 import { isValidUid } from '../lib/validation.ts';
@@ -13,14 +13,10 @@ export async function handleDownload(req: IncomingMessage, res: ServerResponse):
   const session = getOptionalSession(req);
   if (!checkCsrf(req, res)) return;
 
-  let data: { uid: string; type: 'video' | 'audio' };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (!isValidUid(data.uid) || !['video', 'audio'].includes(data.type)) {
+  if (!isValidUid(data.uid) || (data.type !== 'video' && data.type !== 'audio')) {
     return json(res, 400, { error: 'invalid request' });
   }
 
@@ -35,14 +31,10 @@ export async function handleDownload(req: IncomingMessage, res: ServerResponse):
 export async function handlePlay(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (!checkCsrf(req, res)) return;
 
-  let data: { uid: string; kind: 'video' | 'audio' };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (!isValidUid(data.uid) || !['video', 'audio'].includes(data.kind)) {
+  if (!isValidUid(data.uid) || (data.kind !== 'video' && data.kind !== 'audio')) {
     return json(res, 400, { error: 'invalid request' });
   }
 

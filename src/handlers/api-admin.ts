@@ -3,8 +3,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { addChannel } from '../catalog/add-channel.ts';
 import { metadataStatus, requestMetadata } from '../queue/repository.ts';
-import { checkCsrf, json, readBody, requireAdminApi } from '../lib/http.ts';
-import { setUserRole, type UserRole } from '../lib/auth/auth.ts';
+import { checkCsrf, json, readJsonObject, requireAdminApi } from '../lib/http.ts';
+import { setUserRole } from '../lib/auth/auth.ts';
 import { deleteJobById, deleteMedia, resetMedia } from '../queue/admin.ts';
 import { isValidVideoId, parseChannelUrl, VIDEO_URL_RE } from '../lib/validation.ts';
 import {
@@ -29,12 +29,8 @@ export function handleWorkerLimits(req: IncomingMessage, res: ServerResponse) {
 
 export async function handleSetWorkerLimits(req: IncomingMessage, res: ServerResponse) {
   if (!requireAdminApi(req, res) || !checkCsrf(req, res)) return;
-  let data: unknown;
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
   if (!validLimits(data)) return json(res, 400, { error: 'invalid request' });
   saveLimits(data);
   json(res, 200, { ok: true, ...workerStatus() });
@@ -46,22 +42,12 @@ export async function handleSetShortsCleaner(
 ): Promise<void> {
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
-  let data: unknown;
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    Array.isArray(data) ||
-    Object.keys(data).length !== 1 ||
-    typeof (data as { enabled?: unknown }).enabled !== 'boolean'
-  ) {
+  const data = await readJsonObject(req, res);
+  if (!data) return;
+  if (Object.keys(data).length !== 1 || typeof data.enabled !== 'boolean') {
     return json(res, 400, { error: 'invalid request' });
   }
-  const enabled = (data as { enabled: boolean }).enabled;
+  const { enabled } = data;
   setShortsCleanerEnabled(enabled);
   json(res, 200, { ok: true, enabled });
 }
@@ -70,19 +56,20 @@ export async function handleAddChannel(req: IncomingMessage, res: ServerResponse
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { url: string; tags?: string; displayName?: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
   const channel = parseChannelUrl(data.url);
   if (!channel) {
     return json(res, 400, { error: 'invalid channel URL — use https://www.youtube.com/@name' });
   }
 
-  const result = addChannel(channel, data.tags ?? '', data.displayName ?? '');
+  const tags = data.tags ?? '';
+  const displayName = data.displayName ?? '';
+  if (typeof tags !== 'string' || typeof displayName !== 'string') {
+    return json(res, 400, { error: 'invalid request' });
+  }
+  const result = addChannel(channel, tags, displayName);
   json(res, 200, { ok: true, ...result });
 }
 
@@ -90,14 +77,10 @@ export async function handleAddVideo(req: IncomingMessage, res: ServerResponse):
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { url: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  const match = typeof data?.url === 'string' && data.url.match(VIDEO_URL_RE);
+  const match = typeof data.url === 'string' && data.url.match(VIDEO_URL_RE);
   if (!match) return json(res, 400, { error: 'invalid YouTube video URL' });
 
   const result = requestMetadata(match[1]);
@@ -119,6 +102,10 @@ export function handleVideoJob(
   json(res, 200, { ok: true, ...job });
 }
 
+function isEditableChannelId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isInteger(id) && id > MANUAL_CHANNEL_ID;
+}
+
 export async function handleSetChannelDisplayName(
   req: IncomingMessage,
   res: ServerResponse,
@@ -126,18 +113,10 @@ export async function handleSetChannelDisplayName(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { channelId: number; displayName: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (
-    !Number.isInteger(data.channelId) ||
-    data.channelId <= MANUAL_CHANNEL_ID ||
-    typeof data.displayName !== 'string'
-  ) {
+  if (!isEditableChannelId(data.channelId) || typeof data.displayName !== 'string') {
     return json(res, 400, { error: 'invalid request' });
   }
 
@@ -152,18 +131,10 @@ export async function handleSetChannelTags(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { channelId: number; tags: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (
-    !Number.isInteger(data.channelId) ||
-    data.channelId <= MANUAL_CHANNEL_ID ||
-    typeof data.tags !== 'string'
-  ) {
+  if (!isEditableChannelId(data.channelId) || typeof data.tags !== 'string') {
     return json(res, 400, { error: 'invalid request' });
   }
 
@@ -179,17 +150,12 @@ export async function handleSetChannelAutoDownload(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { channelId: number; type: 'video' | 'audio'; enabled: boolean };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
   if (
-    !Number.isInteger(data.channelId) ||
-    data.channelId <= MANUAL_CHANNEL_ID ||
-    !['video', 'audio'].includes(data.type) ||
+    !isEditableChannelId(data.channelId) ||
+    (data.type !== 'video' && data.type !== 'audio') ||
     typeof data.enabled !== 'boolean'
   ) {
     return json(res, 400, { error: 'invalid request' });
@@ -206,18 +172,10 @@ export async function handleSetChannelGuestVisible(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { channelId: number; enabled: boolean };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (
-    !Number.isInteger(data.channelId) ||
-    data.channelId <= MANUAL_CHANNEL_ID ||
-    typeof data.enabled !== 'boolean'
-  ) {
+  if (!isEditableChannelId(data.channelId) || typeof data.enabled !== 'boolean') {
     return json(res, 400, { error: 'invalid request' });
   }
 
@@ -232,18 +190,10 @@ export async function handleSetChannelRssEnabled(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { channelId: number; enabled: boolean };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (
-    !Number.isInteger(data.channelId) ||
-    data.channelId <= MANUAL_CHANNEL_ID ||
-    typeof data.enabled !== 'boolean'
-  ) {
+  if (!isEditableChannelId(data.channelId) || typeof data.enabled !== 'boolean') {
     return json(res, 400, { error: 'invalid request' });
   }
 
@@ -258,17 +208,12 @@ export async function handleReorderChannel(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { channelId: number; direction: 'up' | 'down' };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
   if (
-    !Number.isInteger(data.channelId) ||
-    data.channelId <= 1 ||
-    !['up', 'down'].includes(data.direction)
+    !isEditableChannelId(data.channelId) ||
+    (data.direction !== 'up' && data.direction !== 'down')
   ) {
     return json(res, 400, { error: 'invalid request' });
   }
@@ -281,15 +226,11 @@ export async function handleReorderTag(req: IncomingMessage, res: ServerResponse
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { tag: string; direction: 'up' | 'down' };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
   const tag = typeof data.tag === 'string' ? normalizeChannelTags(data.tag)[0] : '';
-  if (!tag || tag !== data.tag || !['up', 'down'].includes(data.direction)) {
+  if (!tag || tag !== data.tag || (data.direction !== 'up' && data.direction !== 'down')) {
     return json(res, 400, { error: 'invalid request' });
   }
 
@@ -301,12 +242,8 @@ export async function handleDeleteTag(req: IncomingMessage, res: ServerResponse)
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { tag: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
   const tag = typeof data.tag === 'string' ? normalizeChannelTags(data.tag)[0] : '';
   if (!tag || tag !== data.tag) return json(res, 400, { error: 'invalid request' });
@@ -323,13 +260,9 @@ async function handleMediaAction(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { youtubeId: string };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
-  if (!isValidVideoId(data?.youtubeId)) return json(res, 400, { error: 'invalid request' });
+  const data = await readJsonObject(req, res);
+  if (!data) return;
+  if (!isValidVideoId(data.youtubeId)) return json(res, 400, { error: 'invalid request' });
 
   const result =
     action === 'reset' ? resetMedia(data.youtubeId) : deleteMedia(data.youtubeId, action);
@@ -358,14 +291,10 @@ export async function handleAdminDeleteJob(
   if (!requireAdminApi(req, res)) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { jobId: number };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (!Number.isSafeInteger(data?.jobId) || data.jobId <= 0) {
+  if (typeof data.jobId !== 'number' || !Number.isSafeInteger(data.jobId) || data.jobId <= 0) {
     return json(res, 400, { error: 'invalid request' });
   }
 
@@ -382,14 +311,14 @@ export async function handleAdminSetUserRole(
   if (!session) return;
   if (!checkCsrf(req, res)) return;
 
-  let data: { userId: number; role: UserRole };
-  try {
-    data = JSON.parse(await readBody(req));
-  } catch {
-    return json(res, 400, { error: 'invalid json' });
-  }
+  const data = await readJsonObject(req, res);
+  if (!data) return;
 
-  if (!Number.isInteger(data.userId) || !['user', 'admin'].includes(data.role)) {
+  if (
+    typeof data.userId !== 'number' ||
+    !Number.isInteger(data.userId) ||
+    (data.role !== 'user' && data.role !== 'admin')
+  ) {
     return json(res, 400, { error: 'invalid request' });
   }
 
