@@ -8,7 +8,7 @@ import { test } from 'node:test';
 const deploy = await readFile(new URL('../deploy.sh', import.meta.url), 'utf8');
 const remote = deploy.split("<<'REMOTE'\n")[1].split('\nREMOTE')[0];
 
-async function checkRestart(t, failures, workerReady = true) {
+async function checkRestart(t, failures, workerReady = true, inactive = '') {
   const directory = await mkdtemp(join(tmpdir(), 'vidium-deploy-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const mocks = `
@@ -16,6 +16,12 @@ systemctl() {
   case "$1" in
     show) echo new-invocation ;;
     restart) echo "$2" >> "$APP_DIR/restarts" ;;
+    is-active)
+      if grep -qx vidium-server "$APP_DIR/restarts"; then
+        local phase=before
+        if [ -f "$MOCK_COUNTER" ]; then phase=after; fi
+        if [ "$#" -eq 3 ] && [ "$MOCK_INACTIVE" = "$phase:$3" ]; then return 3; fi
+      fi ;;
   esac
 }
 journalctl() {
@@ -43,6 +49,7 @@ curl() {
       MOCK_COUNTER: join(directory, 'attempts'),
       MOCK_FAILURES: String(failures),
       MOCK_READY: String(workerReady),
+      MOCK_INACTIVE: inactive,
     },
   });
   assert.ifError(result.error);
@@ -71,6 +78,21 @@ test('deploy does not start the new server or record a revision before worker re
   assert.equal(await readFile(join(result.directory, 'restarts'), 'utf8'), 'vidium-worker\n');
   await assert.rejects(readFile(join(result.directory, '.deployed-revision')), { code: 'ENOENT' });
 });
+
+for (const unit of ['vidium-server', 'vidium-worker']) {
+  for (const phase of ['before', 'after']) {
+    test(`deploy rejects inactive ${unit} ${phase} the HTTP check`, async (t) => {
+      const result = await checkRestart(t, 0, true, `${phase}:${unit}`);
+      assert.equal(result.status, 3, result.stderr);
+      const attempts = readFile(join(result.directory, 'attempts'), 'utf8');
+      if (phase === 'before') await assert.rejects(attempts, { code: 'ENOENT' });
+      else assert.equal(await attempts, '1\n');
+      await assert.rejects(readFile(join(result.directory, '.deployed-revision')), {
+        code: 'ENOENT',
+      });
+    });
+  }
+}
 
 test('deploy reports the last HTTP error after all retries without recording a revision', async (t) => {
   const result = await checkRestart(t, 10);

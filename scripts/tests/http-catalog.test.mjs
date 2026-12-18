@@ -17,7 +17,13 @@ test.after(() => h.close());
 
 const dependencies = { ...channels, ...videos, enqueue, crawlInitial: 5 };
 function metadataWorker(fetchMeta) {
-  return createWorkerRuntime({ ...dependencies, ...queue, fetchMeta, error() {} });
+  return createWorkerRuntime({
+    ...dependencies,
+    ...queue,
+    take: queue.createTake('sequential'),
+    fetchMeta,
+    error() {},
+  });
 }
 
 function jobs() {
@@ -151,6 +157,27 @@ test('manual addition reports exists if RSS inserts the video during metadata lo
     ['download_thumbnail', entry.youtubeId],
   ]);
   assert.equal(h.db.prepare('SELECT channel_id FROM videos').get().channel_id, id);
+});
+
+test('RSS registration wins even when the final metadata attempt fails', async () => {
+  const { id } = h.seedChannel();
+  channels.updateChannelYoutubeId(id, 'UC1234567890123456789012');
+  const entry = { youtubeId: 'race0000002', title: 'RSS', date: '2026-01-01' };
+  const { jobId } = queue.requestMetadata(entry.youtubeId);
+  const worker = metadataWorker(async () => {
+    if (queue.getJobAdminById(jobId).attempts === 3) {
+      await pollRss({ ...dependencies, fetchFeed: async () => [entry] }, () => false);
+    }
+    throw new Error('metadata lookup failed');
+  });
+  for (let i = 0; i < 3; i++) await worker.runNextJob();
+  assert.deepEqual(queue.metadataStatus(jobId), { status: 'done', result: 'exists' });
+  assert.equal(queue.getJobAdminById(jobId).error, '');
+  assert.equal(h.db.prepare('SELECT channel_id FROM videos').get().channel_id, id);
+  assert.deepEqual(jobs(), [
+    ['fetch_metadata', entry.youtubeId],
+    ['download_thumbnail', entry.youtubeId],
+  ]);
 });
 
 test('manual registration and thumbnail roll back if completion fails, then retry once', async () => {

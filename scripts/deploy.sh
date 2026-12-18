@@ -106,7 +106,13 @@ if [ "${worker_ready}" != true ] || [ "$(systemctl show -p InvocationID --value 
 fi
 systemctl is-active --quiet vidium-worker
 systemctl restart vidium-server
-systemctl is-active --quiet vidium-server vidium-worker
+
+check_services() {
+  # A single is-active call with multiple units succeeds if ANY unit is active.
+  systemctl is-active --quiet vidium-server
+  systemctl is-active --quiet vidium-worker
+}
+check_services
 
 healthy=false
 for _ in {1..10}; do
@@ -122,6 +128,7 @@ if [ "${healthy}" != "true" ]; then
   exit 1
 fi
 
+check_services
 printf '%s\n' "${REVISION}" > "${APP_DIR}/.deployed-revision"
 chown root:vidium "${APP_DIR}/.deployed-revision"
 chmod 0640 "${APP_DIR}/.deployed-revision"
