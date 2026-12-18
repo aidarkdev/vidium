@@ -2,7 +2,7 @@ import { getRecentJobs } from '../../queue/repository.ts';
 import { readDiskStatus } from '../../storage/disk-status.ts';
 import { readProxyStatus } from '../../lib/proxy-status.ts';
 import { listUsers } from '../../lib/auth/auth.ts';
-import { getAllChannels } from '../../lib/channel.ts';
+import { getAllChannels } from '../../catalog/channels.ts';
 import { getPlayStatsRows } from '../../lib/play-stats.ts';
 import {
   getDownloadedVideos,

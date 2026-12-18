@@ -1,4 +1,4 @@
-import { getChannelById } from './channel.ts';
+import { getChannelById } from '../catalog/channels.ts';
 import { getVideoByUid, type VideoRow } from '../catalog/video.ts';
 
 export type MediaKind = 'video' | 'audio';

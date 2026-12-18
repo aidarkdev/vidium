@@ -1,4 +1,5 @@
-import { insertChannel, normalizeChannelTags } from '../lib/channel.ts';
+import { insertChannel } from './channels.ts';
+import { normalizeChannelTags } from './tags.ts';
 import { immediate } from '../lib/db.ts';
 import { enqueue } from '../queue/repository.ts';
 
