@@ -5,6 +5,7 @@
  * Proxy and cookies are applied automatically from config when set.
  */
 
+import { normalizeChapters } from '../catalog/chapters.ts';
 import type { VideoChapter, VideoEntry } from '../catalog/video-types.ts';
 import { config } from '../config.ts';
 import { isValidVideoId, parseDate } from '../lib/validation.ts';
@@ -113,27 +114,13 @@ function parseOutput(raw: string) {
 function parseChapters(data: { chapters?: unknown }): Chapter[] {
   if (!Array.isArray(data.chapters)) return [];
 
-  return data.chapters
-    .map((chapter) => {
-      if (!chapter || typeof chapter !== 'object') return null;
-      const row = chapter as {
-        title?: unknown;
-        start_time?: unknown;
-        end_time?: unknown;
-      };
-      const title = typeof row.title === 'string' ? row.title.trim() : '';
-      const start = typeof row.start_time === 'number' ? row.start_time : Number(row.start_time);
-      const end = typeof row.end_time === 'number' ? row.end_time : Number(row.end_time);
-      if (!title || !Number.isFinite(start) || !Number.isFinite(end) || end <= start || start < 0) {
-        return null;
-      }
-      return {
-        title,
-        start: Math.floor(start),
-        end: Math.floor(end),
-      };
-    })
-    .filter((chapter): chapter is Chapter => chapter !== null);
+  return normalizeChapters(
+    data.chapters.map((chapter) => ({
+      title: chapter?.title,
+      start: chapter?.start_time,
+      end: chapter?.end_time,
+    })),
+  );
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────

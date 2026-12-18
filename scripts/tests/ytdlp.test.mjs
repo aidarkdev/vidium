@@ -58,7 +58,12 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
       console.log(42);
     } else if (args.includes('--skip-download')) {
       check('--extractor-args', 'youtube:lang=ru');
-      console.log(JSON.stringify({chapters:[null,{title:' Intro ',start_time:0,end_time:5.5}]}));
+      console.log(JSON.stringify({chapters:[
+        null,
+        {title:' Intro ',start_time:0,end_time:5.5},
+        {title:'Collapsed',start_time:5.5,end_time:5.9},
+        {title:'Next',start_time:'5.9',end_time:'6.1'}
+      ]}));
     } else {
       console.error(args.join(' '));
       console.error(process.env.TEST_DIAGNOSTIC);
@@ -76,7 +81,10 @@ test('yt-dlp keeps arguments, accepts partial crawls and protects credentials', 
   });
   assert.equal(await downloadVideo('abcdefghijk', dir), 42);
   assert.equal(await downloadAudio('abcdefghijk', dir), 42);
-  assert.deepEqual(await fetchChapters('abcdefghijk'), [{ title: 'Intro', start: 0, end: 5 }]);
+  assert.deepEqual(await fetchChapters('abcdefghijk'), [
+    { title: 'Intro', start: 0, end: 5 },
+    { title: 'Next', start: 5, end: 6 },
+  ]);
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   for (const [diagnostic, category] of [

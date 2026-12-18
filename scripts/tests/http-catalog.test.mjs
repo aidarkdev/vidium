@@ -36,6 +36,7 @@ test('legacy chapters normalize on read and malformed JSON falls back to an empt
     channelId: 1,
     chapters: [
       { title: ' Intro ', start: '0.5', end: '12.8' },
+      { title: 'Collapsed', start: 12.8, end: 12.9 },
       { title: ' ', start: 1, end: 2 },
       { title: 'Invalid', start: 3, end: 2 },
       null,
