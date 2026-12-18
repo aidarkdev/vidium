@@ -363,6 +363,28 @@ test('admin creates a channel and mutates its display, tags, download, guest, an
   );
 });
 
+test('Unicode tags added with a channel stay valid for reorder and deletion', async () => {
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const post = async (path, json) =>
+    h.readJson(await h.sameOrigin(path, { method: 'POST', cookie, json }), 200);
+
+  await post('/api/channel', {
+    url: 'https://www.youtube.com/@cities',
+    tags: 'Ankara,İstanbul,istanbul',
+  });
+  const tags = h.db.prepare('SELECT tag FROM channel_tags ORDER BY tag').all();
+  assert.deepEqual(
+    tags.map((row) => row.tag),
+    ['ankara', 'istanbul'],
+  );
+  const { tag } = tags[1];
+  assert.deepEqual(await post('/api/tag/reorder', { tag, direction: 'up' }), {
+    ok: true,
+    moved: true,
+  });
+  assert.deepEqual(await post('/api/tag/delete', { tag }), { ok: true, deleted: true, tag });
+});
+
 test('admin reorders channels and tags and deleting a tag cascades assignments', async () => {
   const admin = h.seedUser({ login: 'order-admin', role: 'admin' });
   const session = h.sessionCookie(admin);

@@ -221,6 +221,7 @@ Examples:
 - `GET /api/status?ids=...` returns current DB media statuses for polling (comma-separated public `uid`s).
 - `GET /api/since?...` returns new videos since a timestamp for feed updates.
 - `GET /api/feed/cards?...` returns one paginated card collection page for feed controls.
+- `POST /api/channel` saves a new channel, its tags and its initial `crawl_channel` jobs in one SQLite transaction. The root crawl is queued first; only an explicit `/streams` URL adds a second crawl. A failed write rolls back the entire addition so the same request can be retried. An existing channel returns `exists` without changing tags or jobs.
 - `POST /api/channel/rss-enabled` stores whether the worker should include a channel in periodic RSS polling. Initial explicit channel crawling is unaffected.
 - `POST /api/admin/shorts-cleaner` accepts only `{ "enabled": true|false }` from an admin with same-origin CSRF validation. The global checkbox on `/admin` controls an independent, default-off worker cleaner; it does not change mixed channel RSS discovery or restore previously hidden videos.
 
