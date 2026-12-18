@@ -8,6 +8,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
+import { MANUAL_CHANNEL_ID } from '../catalog/manual-channel.ts';
 import { config } from '../config.ts';
 import { initializeJobs } from '../queue/schema.ts';
 
@@ -211,7 +212,9 @@ if (!hasColumn('videos', 'uid')) {
 
 // ── System channels ───────────────────────────────────────────────────────────
 
-db.prepare(`INSERT OR IGNORE INTO channels (id, name, url) VALUES (1, 'manual', '')`).run();
-db.prepare(
-  `UPDATE channels SET display_name = 'Загрузки' WHERE id = 1 AND display_name = ''`,
-).run();
+db.prepare(`INSERT OR IGNORE INTO channels (id, name, url) VALUES (?, 'manual', '')`).run(
+  MANUAL_CHANNEL_ID,
+);
+db.prepare(`UPDATE channels SET display_name = 'Загрузки' WHERE id = ? AND display_name = ''`).run(
+  MANUAL_CHANNEL_ID,
+);

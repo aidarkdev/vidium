@@ -1,10 +1,11 @@
+import type { MediaStatus } from '../catalog/video-types.ts';
 import { refreshChapters, type ChapterDependencies } from './chapters.ts';
 import { checkMediaFile } from './output.ts';
 
 export interface VideoDependencies extends ChapterDependencies {
   mediaDir: string;
   downloadVideo(youtubeId: string, destDir: string): Promise<number>;
-  setVideoStatus(youtubeId: string, status: string): void;
+  setVideoStatus(youtubeId: string, status: MediaStatus): void;
   setDurationIfZero(youtubeId: string, duration: number): void;
 }
 

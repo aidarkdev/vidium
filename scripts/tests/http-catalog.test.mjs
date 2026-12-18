@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { createHttpHarness } from './http-test-helpers.mjs';
 
@@ -9,11 +10,41 @@ const { runChannelCrawl } = await import('../../src/catalog/crawler.ts');
 const { pollRss } = await import('../../src/catalog/rss-reader.ts');
 const channels = await import('../../src/lib/channel.ts');
 const videos = await import('../../src/lib/video-mutations.ts');
+const { getVideoByUid } = await import('../../src/lib/video-queries.ts');
 const queue = await import('../../src/queue/repository.ts');
 const { enqueue } = queue;
 
 test.beforeEach(() => h.cleanDatabase());
 test.after(() => h.close());
+
+test('catalog contracts and manual registration import without configuration or writes', () => {
+  const imports = `
+    import './add-video.ts';
+    import './manual-channel.ts';
+    import './chapters.ts';
+    import './video-types.ts';
+  `;
+  execFileSync(
+    process.execPath,
+    ['--permission', '--allow-fs-read=*', '--input-type=module', '-e', imports],
+    { cwd: new URL('../../src/catalog/', import.meta.url), env: {} },
+  );
+});
+
+test('legacy chapters normalize on read and malformed JSON falls back to an empty list', () => {
+  const { uid } = h.seedVideo({
+    channelId: 1,
+    chapters: [
+      { title: ' Intro ', start: '0.5', end: '12.8' },
+      { title: ' ', start: 1, end: 2 },
+      { title: 'Invalid', start: 3, end: 2 },
+      null,
+    ],
+  });
+  assert.deepEqual(getVideoByUid(uid).chapters, [{ title: 'Intro', start: 0, end: 12 }]);
+  h.db.prepare("UPDATE videos SET chapters_json = '{bad' WHERE uid = ?").run(uid);
+  assert.deepEqual(getVideoByUid(uid).chapters, []);
+});
 
 const dependencies = { ...channels, ...videos, enqueue, crawlInitial: 5 };
 function metadataWorker(fetchMeta) {

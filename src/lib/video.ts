@@ -17,11 +17,10 @@ export {
   getVideoStatusSummary,
   toPublicVideoRow,
 } from './video-queries.ts';
+export type { VideoChapter, VideoEntry } from '../catalog/video-types.ts';
 export type {
   DownloadedVideoRow,
   PublicVideoRow,
-  VideoChapter,
-  VideoEntry,
   VideoPage,
   VideoPageQuery,
   VideoRow,

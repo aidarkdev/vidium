@@ -1,3 +1,4 @@
+import type { CrawlPayload } from '../queue/types.ts';
 import type { WorkerRuntimeDependencies } from '../worker-types.ts';
 import { ingestVideos, type IngestionDependencies } from './ingestion.ts';
 
@@ -9,7 +10,7 @@ type CrawlerDependencies = IngestionDependencies &
 
 export async function runChannelCrawl(
   dependencies: CrawlerDependencies,
-  { channelId, url }: { channelId: number; url: string },
+  { channelId, url }: CrawlPayload,
 ): Promise<void> {
   const result = await dependencies.crawlChannel(url, 1, dependencies.crawlInitial);
   ingestVideos(dependencies, result.entries, {

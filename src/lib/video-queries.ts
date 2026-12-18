@@ -2,6 +2,8 @@
  * video-queries.ts — read access layer for the videos table.
  */
 
+import { normalizeChapters } from '../catalog/chapters.ts';
+import type { MediaStatus, VideoChapter } from '../catalog/video-types.ts';
 import { db } from './db.ts';
 import { FEED_TAG_ALL, normalizeGuestFeedTag } from './feed-tags.ts';
 
@@ -15,26 +17,13 @@ export interface VideoRow {
   channelName: string;
   date: string;
   duration: number;
-  videoStatus: string;
-  audioStatus: string;
+  videoStatus: MediaStatus;
+  audioStatus: MediaStatus;
   chapters: VideoChapter[];
 }
 
-export interface VideoChapter {
-  title: string;
-  start: number;
-  end: number;
-}
-
-export interface VideoEntry {
-  youtubeId: string;
-  title: string;
-  date: string;
-  duration?: number;
-}
-
 export interface VideoStatusSummary {
-  status: string;
+  status: MediaStatus;
   videoCount: number;
   audioCount: number;
 }
@@ -42,20 +31,13 @@ export interface VideoStatusSummary {
 export interface VideoStatusRow {
   youtubeId: string;
   title: string;
-  videoStatus: string;
-  audioStatus: string;
+  videoStatus: MediaStatus;
+  audioStatus: MediaStatus;
   readyAt: string;
   createdAt: string;
 }
 
-export interface DownloadedVideoRow {
-  youtubeId: string;
-  title: string;
-  videoStatus: string;
-  audioStatus: string;
-  readyAt: string;
-  createdAt: string;
-}
+export type DownloadedVideoRow = VideoStatusRow;
 
 export interface VideoPageQuery {
   page: number;
@@ -232,13 +214,13 @@ type RawRow = {
   channel_name: string;
   date: string;
   duration: number;
-  video_status: string;
-  audio_status: string;
+  video_status: MediaStatus;
+  audio_status: MediaStatus;
   chapters_json: string;
 };
 
 type RawVideoStatusSummary = {
-  status: string;
+  status: MediaStatus;
   video_count: number;
   audio_count: number;
 };
@@ -246,17 +228,8 @@ type RawVideoStatusSummary = {
 type RawVideoStatusRow = {
   youtube_id: string;
   title: string;
-  video_status: string;
-  audio_status: string;
-  ready_at: string;
-  created_at: string;
-};
-
-type RawDownloadedVideoRow = {
-  youtube_id: string;
-  title: string;
-  video_status: string;
-  audio_status: string;
+  video_status: MediaStatus;
+  audio_status: MediaStatus;
   ready_at: string;
   created_at: string;
 };
@@ -296,28 +269,6 @@ function pageResult(rows: RawRow[], page: number, pageSize: number, total: numbe
     pageCount: Math.max(1, Math.ceil(total / pageSize)),
     total,
   };
-}
-
-export function normalizeChapters(chapters: unknown): VideoChapter[] {
-  if (!Array.isArray(chapters)) return [];
-
-  return chapters
-    .map((chapter) => {
-      if (!chapter || typeof chapter !== 'object') return null;
-      const row = chapter as { title?: unknown; start?: unknown; end?: unknown };
-      const title = typeof row.title === 'string' ? row.title.trim() : '';
-      const start = typeof row.start === 'number' ? row.start : Number(row.start);
-      const end = typeof row.end === 'number' ? row.end : Number(row.end);
-      if (!title || !Number.isFinite(start) || !Number.isFinite(end) || end <= start || start < 0) {
-        return null;
-      }
-      return {
-        title,
-        start: Math.floor(start),
-        end: Math.floor(end),
-      };
-    })
-    .filter((chapter): chapter is VideoChapter => chapter !== null);
 }
 
 function parseChaptersJson(value: string): VideoChapter[] {
@@ -479,7 +430,7 @@ export function getProblemStatusRows(limit = 200): VideoStatusRow[] {
 }
 
 export function getDownloadedVideos(limit = 300): DownloadedVideoRow[] {
-  return (stmtGetDownloadedVideos.all(limit) as RawDownloadedVideoRow[]).map((r) => ({
+  return (stmtGetDownloadedVideos.all(limit) as RawVideoStatusRow[]).map((r) => ({
     youtubeId: r.youtube_id,
     title: r.title,
     videoStatus: r.video_status,

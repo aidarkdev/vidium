@@ -1,4 +1,4 @@
-import type { VideoEntry } from '../lib/video-queries.ts';
+import type { VideoEntry } from './video-types.ts';
 import type { ChannelDownloadSettings, WorkerRuntimeDependencies } from '../worker-types.ts';
 
 export type IngestionDependencies = Pick<

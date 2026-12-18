@@ -2,6 +2,7 @@
  * channel.ts — data access layer for the channels table.
  */
 
+import { MANUAL_CHANNEL_ID } from '../catalog/manual-channel.ts';
 import { db, immediate } from './db.ts';
 
 export interface Channel {
@@ -196,7 +197,6 @@ export function updateLastCrawled(channelId: number): void {
   stmtUpdateCrawled.run(channelId);
 }
 
-export const MANUAL_CHANNEL_ID = 1;
 export type ChannelMoveDirection = 'up' | 'down';
 export type TagMoveDirection = 'up' | 'down';
 

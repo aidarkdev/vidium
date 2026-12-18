@@ -2,13 +2,13 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { addChannel } from '../catalog/add-channel.ts';
+import { MANUAL_CHANNEL_ID } from '../catalog/manual-channel.ts';
 import { metadataStatus, requestMetadata } from '../queue/repository.ts';
 import { checkCsrf, json, readJsonObject, requireAdminApi } from '../lib/http.ts';
 import { setUserRole } from '../lib/auth/auth.ts';
 import { deleteJobById, deleteMedia, resetMedia } from '../queue/admin.ts';
 import { isValidVideoId, parseChannelUrl, VIDEO_URL_RE } from '../lib/validation.ts';
 import {
-  MANUAL_CHANNEL_ID,
   deleteTag,
   moveChannel as moveChannelOrder,
   moveTag as moveTagOrder,

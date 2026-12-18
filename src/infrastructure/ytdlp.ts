@@ -5,6 +5,7 @@
  * Proxy and cookies are applied automatically from config when set.
  */
 
+import type { VideoChapter, VideoEntry } from '../catalog/video-types.ts';
 import { config } from '../config.ts';
 import { isValidVideoId, parseDate } from '../lib/validation.ts';
 import { runProcess } from './process.ts';
@@ -20,25 +21,9 @@ interface RawEntry {
   webpage_url?: unknown;
 }
 
-export interface VideoMeta {
-  youtubeId: string;
-  title: string;
-  date: string;
-  duration: number;
-}
-
-export interface Chapter {
-  title: string;
-  start: number;
-  end: number;
-}
-
-export interface CrawlEntry {
-  youtubeId: string;
-  title: string;
-  date: string;
-  duration: number;
-}
+export type VideoMeta = Required<VideoEntry>;
+export type Chapter = VideoChapter;
+export type CrawlEntry = VideoMeta;
 
 export interface CrawlResult {
   channelYoutubeId: string;

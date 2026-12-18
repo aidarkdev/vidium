@@ -1,4 +1,4 @@
-import type { VideoChapter } from '../lib/video-queries.ts';
+import type { VideoChapter } from '../catalog/video-types.ts';
 
 export interface ChapterDependencies {
   fetchChapters(youtubeId: string): Promise<VideoChapter[]>;
