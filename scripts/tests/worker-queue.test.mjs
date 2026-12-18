@@ -76,6 +76,8 @@ test('group claims use the ordered partial indexes on a large mixed queue', () =
       SELECT CASE WHEN i%2=0 THEN 'download_thumbnail' ELSE 'download_audio' END,
         json_object('youtubeId', printf('%011d',i)), CASE WHEN i%10=1 THEN 10 ELSE 0 END FROM ids;
     INSERT INTO jobs(type) VALUES ('crawl_channel');
+    INSERT INTO jobs(type,payload,status)
+      SELECT type,payload,'processing' FROM jobs WHERE id IN (1,2,3);
   `);
   function plan(sql) {
     return db
@@ -88,15 +90,60 @@ test('group claims use the ordered partial indexes on a large mixed queue', () =
     for (const normalOnly of [false, true]) {
       const details = plan(claimSql(group, normalOnly));
       assert.match(details, new RegExp(`INDEX idx_jobs_${group} `));
-      assert.doesNotMatch(details, /SCAN jobs|TEMP B-TREE/);
+      assert.doesNotMatch(details, /SCAN (jobs|running)|TEMP B-TREE/);
+      if (group === 'media' || group === 'thumbnail')
+        assert.match(details, /SEARCH running USING INDEX idx_jobs_status/);
     }
   }
   assert.match(plan(activeJobSql), /idx_jobs_active_youtube/);
   const catalog = createTake('catalog');
   assert.equal(catalog().type, 'crawl_channel');
   assert.equal(catalog(), undefined);
-  assert.equal(createTake('thumbnail')().id, 2);
-  assert.equal(createTake('media')().id, 1);
+  assert.equal(createTake('thumbnail')().id, 4);
+  assert.equal(createTake('media')().id, 11);
+  assert.equal(db.prepare(claimSql('media', true)).get().id, 5);
+});
+
+test('processing owns a resource across duplicate IDs, admin actions and retries', () => {
+  const youtubeId = 'resource001';
+  db.prepare("INSERT INTO videos(uid,youtube_id) VALUES ('a',?)").run(youtubeId);
+  const media = createTake('media');
+  const thumb = createTake('thumbnail');
+  for (const type of [
+    'download_video',
+    'download_audio',
+    'download_video',
+    'download_thumbnail',
+    'download_thumbnail',
+  ])
+    enqueue(type, { youtubeId });
+  enqueue('download_audio', { youtubeId: 'resource002' });
+  assert.equal(media().id, 1);
+  assert.equal(media().id, 6);
+  assert.equal(thumb().id, 4);
+  assert.equal(thumb(), undefined);
+  complete(4);
+  assert.equal(media(), undefined);
+  assert.equal(requestMedia(youtubeId, 'video'), 'downloading');
+  assert.deepEqual(
+    jobs()
+      .slice(1, 3)
+      .map((j) => [j.status, j.attempts]),
+    [
+      ['pending', 0],
+      ['pending', 0],
+    ],
+  );
+  assert.equal(resetMedia(youtubeId), 'processing');
+  assert.equal(deleteMedia(youtubeId, 'files'), 'processing');
+  assert.equal(deleteJobById(1), 'processing');
+  assert.equal(deleteJobById(3).deleted, true);
+  fail(1, 'retry');
+  assert.equal(media().id, 1);
+  assert.equal(media(), undefined);
+  complete(1);
+  assert.equal(media().id, 2);
+  assert.equal(thumb().id, 5);
 });
 
 test('five high starts force one FIFO normal start per consumer, even after empty polls', () => {

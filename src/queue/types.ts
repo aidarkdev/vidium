@@ -9,6 +9,7 @@ export type BackgroundJobType = Exclude<JobType, 'fetch_metadata'>;
 export type MetadataResult = 'added' | 'exists';
 
 export interface Job {
+  resource?: unknown;
   id: number;
   type: JobType;
   payload: string;

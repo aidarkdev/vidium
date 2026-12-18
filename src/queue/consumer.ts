@@ -44,6 +44,8 @@ export function createConsumers(dependencies: WorkerRuntimeDependencies, stoppin
       if (job.type === 'crawl_channel') {
         await runChannelCrawl(dependencies, data);
       } else {
+        if ('resource' in job && data?.youtubeId !== job.resource)
+          throw new Error('invalid video ID');
         activeDownloads.set(job.id, data?.youtubeId);
         await processDownload(dependencies, { type: job.type, youtubeId: data?.youtubeId });
       }
