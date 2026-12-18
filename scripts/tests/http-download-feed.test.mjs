@@ -336,7 +336,7 @@ test('guest download sees public videos while an authenticated user can queue pr
   );
 });
 
-test('none and expired media queue once while queued, downloading, and ready are idempotent', async () => {
+test('none and expired media queue once, orphaned statuses recover and ready stays untouched', async () => {
   const channel = h.seedChannel({ name: 'download-state', guestVisible: true });
   const none = h.seedVideo({ channelId: channel.id, videoStatus: 'none' });
   const expired = h.seedVideo({ channelId: channel.id, audioStatus: 'expired' });
@@ -366,6 +366,7 @@ test('none and expired media queue once while queued, downloading, and ready are
   for (const status of ['queued', 'downloading', 'ready']) {
     const video = h.seedVideo({ channelId: channel.id, videoStatus: status });
     const jobsBefore = h.db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count;
+    const expected = status === 'ready' ? 'ready' : 'queued';
     assert.deepEqual(
       await h.readJson(
         await h.noOrigin('/api/download', {
@@ -374,12 +375,15 @@ test('none and expired media queue once while queued, downloading, and ready are
         }),
         200,
       ),
-      { ok: true, status },
+      { ok: true, status: expected },
     );
-    assert.equal(h.db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count, jobsBefore);
+    assert.equal(
+      h.db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count,
+      jobsBefore + Number(status !== 'ready'),
+    );
     assert.equal(
       h.db.prepare('SELECT video_status FROM videos WHERE id = ?').get(video.id).video_status,
-      status,
+      expected,
     );
   }
 });

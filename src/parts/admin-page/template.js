@@ -349,6 +349,7 @@ function jobRow(job, state) {
         class="btn admin-btn admin-btn-danger"
         data-action="admin-delete-job"
         data-job-id="${job.id}"
+        ${job.status === 'processing' ? 'disabled' : ''}
       >${htmlEscape(state.actions.deleteJob)}</button>
     </td>
   </tr>`;

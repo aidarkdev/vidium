@@ -345,7 +345,7 @@ test('late downloads of old Shorts are discarded without blocking a crawl or nor
   assert.equal(queue.take().id, normal.id);
 });
 
-test('Shorts cleanup waits for an active download even after admin deletes its job', async (t) => {
+test('Shorts cleanup waits for an active download even if its job row is missing', async (t) => {
   const youtubeId = 'short000014';
   t.after(() => {
     setShortsCleanerEnabled(false);
@@ -375,7 +375,7 @@ test('Shorts cleanup waits for an active download even after admin deletes its j
   setShortsCleanerEnabled(true);
   queue.enqueue('download_video', { youtubeId });
   const running = runtime.runNextJob();
-  queue.deleteJobById(queue.getRecentJobs()[0].id);
+  db.prepare('DELETE FROM jobs WHERE id=?').run(queue.getRecentJobs()[0].id);
   markShorts(1, [youtubeId]);
   assert.ok(shorts.prepareShortCleanup().has(youtubeId));
   await runtime.startShortsPoll();
@@ -780,7 +780,8 @@ test('disk pressure protects running and resumable files and evicts orphaned wor
   runtime.start();
   const [job] = queue.getRecentJobs();
   assert.equal(job.status, 'processing');
-  queue.deleteJobById(job.id);
+  // Simulate out-of-band row loss to exercise the in-memory guard alone.
+  db.prepare('DELETE FROM jobs WHERE id=?').run(job.id);
   queue.enqueue('download_video', { youtubeId: 'active00002' });
   queue.take();
   queue.enqueue('download_video', { youtubeId: 'queued00001' });

@@ -1718,6 +1718,46 @@ browserTest(
 );
 
 browserTest(
+  'admin keeps processing jobs disabled and handles stale job and file conflicts',
+  async (page) => {
+    const alerts = [];
+    page.on('dialog', async (dialog) => {
+      if (dialog.type() === 'alert') alerts.push(dialog.message());
+      await dialog.accept();
+    });
+    await page.route('**/api/admin/**', (route) =>
+      route.fulfill({ status: 409, json: { error: 'job_processing' } }),
+    );
+    const job = adminState().jobs[0];
+    const state = adminState({ jobs: [job, { ...job, id: 11, status: 'processing' }] });
+    await mountRealPart(page, { partName: 'admin-page', id: 'admin-page', state });
+    const active = page.locator('[data-job-id="11"]');
+    const stale = page.locator('[data-job-id="10"]');
+    assert.equal(await active.isDisabled(), true);
+    await stale.click();
+    await page.waitForFunction(() => {
+      const s = window.__VIDIUM_TEST__.instances['admin-page'].state;
+      return !s.pendingAction && s.jobs[0].status === 'processing';
+    });
+    const files = page.locator('[data-action="admin-delete-files"]');
+    await files.click();
+    await page.waitForFunction(() => {
+      const s = window.__VIDIUM_TEST__.instances['admin-page'].state;
+      return !s.pendingAction && s.errorMessage;
+    });
+    assert.equal(await files.textContent(), state.actions.deleteFiles);
+    assert.equal(await files.isEnabled(), true);
+    assert.equal(await stale.isDisabled(), true);
+    assert.equal(await active.isDisabled(), true);
+    const current = await partState(page, 'admin-page');
+    assert.deepEqual(current.problemRows, state.problemRows);
+    assert.deepEqual(current.statusSummary, state.statusSummary);
+    assert.deepEqual(current.downloadedVideos, state.downloadedVideos);
+    assert.deepEqual(alerts, [state.actions.jobProcessing, state.actions.jobProcessing]);
+  },
+);
+
+browserTest(
   'admin user role keeps pending controls and rolls back a failed update',
   async (page) => {
     let calls = 0;

@@ -179,6 +179,7 @@ const strings: Record<Lang, Record<string, string>> = {
     'admin.confirm.delete_video': 'Delete video from DB and files (and related jobs)?',
     'admin.confirm.delete_job': 'Delete this job row?',
     'admin.error.action_failed': 'Action failed',
+    'admin.error.job_processing': 'A related job is running. Refresh the page after it finishes.',
     'admin.empty': 'No rows',
   },
 
@@ -354,6 +355,8 @@ const strings: Record<Lang, Record<string, string>> = {
     'admin.confirm.delete_video': 'Удалить видео из БД и файлы (и связанные джобы)?',
     'admin.confirm.delete_job': 'Удалить эту джобу?',
     'admin.error.action_failed': 'Ошибка действия',
+    'admin.error.job_processing':
+      'Связанное задание выполняется. Обновите страницу после его завершения.',
     'admin.empty': 'Нет данных',
   },
 };

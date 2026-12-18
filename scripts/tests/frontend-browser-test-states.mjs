@@ -310,6 +310,7 @@ export function adminState(overrides = {}) {
       deleting: 'Deleting',
       resetting: 'Resetting',
       error: 'Action failed',
+      jobProcessing: 'A related job is running. Refresh the page after it finishes.',
     },
     confirm: {
       deleteFiles: 'Delete files?',

@@ -123,6 +123,7 @@ export function bakeAdminPage(ctx: AdminBakeContext): {
         deleting: t(lang, 'admin.action.deleting'),
         resetting: t(lang, 'admin.action.resetting'),
         error: t(lang, 'admin.error.action_failed'),
+        jobProcessing: t(lang, 'admin.error.job_processing'),
       },
       confirm: {
         deleteFiles: t(lang, 'admin.confirm.delete_files'),
