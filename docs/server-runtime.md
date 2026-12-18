@@ -154,8 +154,6 @@ Use the shared helpers by route type:
 - JSON APIs that require admin: `requireAdminApi(req, res)`.
 - Public-capable JSON APIs: use optional session lookup in the handler, then filter unauthenticated responses to guest-visible channels.
 
-Non-admin HTML admin routes respond with `403 Forbidden`. Non-admin admin API routes respond with JSON `403 { "error": "forbidden" }`.
-
 `GET /admin` uses `src/handlers/admin.ts` (guest redirect to `/login`, user
 403, admin 200 HTML). The JSON handlers below live in `src/handlers/admin/`.
 All require admin (guest 401, user 403). GET takes no body and skips CSRF;
