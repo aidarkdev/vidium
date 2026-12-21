@@ -1273,7 +1273,7 @@ browserTest(
 );
 
 browserTest(
-  'channel pager aborts a pending request on browser Back and keeps the restored URL',
+  'channel pager aborts a pending request on Back and preserves Forward history',
   async (page) => {
     const second = Promise.withResolvers();
     await page.route('**/api/feed/cards?*', async (route) => {
@@ -1338,6 +1338,14 @@ browserTest(
     assert.match(page.url(), /\/channel\/2\?page=3$/);
     assert.equal(await page.locator('.card-title-text').textContent(), 'Page 3');
     assert.equal(await page.locator('.feed-pager-nav').last().isDisabled(), true);
+
+    await page.goForward();
+    assert.match(page.url(), /\/channel\/2$/);
+    await page.waitForFunction(
+      () => window.__VIDIUM_TEST__.instances['channel-card-pager-2'].state.page === 1,
+    );
+    assert.equal(await page.locator('.card-title-text').textContent(), 'Page 1');
+    assert.equal(await page.locator('.feed-pager-nav').first().isDisabled(), true);
   },
 );
 
@@ -1482,6 +1490,7 @@ browserTest(
             videoStatus: 'queued',
             title: '<b>News</b> & "updates"',
             channelName: '<em>Alpha</em>',
+            date: '<b>bad</b>',
           }),
           card({ uid: UID_TWO, title: 'Second video' }),
         ],
@@ -1495,6 +1504,10 @@ browserTest(
         '<b>News</b> & "updates"',
       );
       assert.equal(await page.locator('.card-channel').first().textContent(), '<em>Alpha</em>');
+      assert.deepEqual(await page.locator('.card-date').allTextContents(), [
+        '<b>bad</b>',
+        '15-08-2026',
+      ]);
     };
     await checkEscaping();
     await page.evaluate(() => {

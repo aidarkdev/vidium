@@ -1,9 +1,8 @@
 import { escape as htmlEscape } from '../../engine/core.js';
 
 function formatDate(iso) {
-  if (!iso || iso.length < 10) return htmlEscape(iso);
-  const [y, m, d] = iso.slice(0, 10).split('-');
-  return `${d}-${m}-${y}`;
+  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return date ? `${date[3]}-${date[2]}-${date[1]}` : htmlEscape(iso);
 }
 
 function formatDuration(seconds) {
