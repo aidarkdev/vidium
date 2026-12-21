@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import test from 'node:test';
+import { card, feedPagerState } from './frontend-browser-test-states.mjs';
 import { createHttpHarness } from './http-test-helpers.mjs';
 
 const h = await createHttpHarness('download-feed');
@@ -669,6 +670,15 @@ test('status silently skips invalid, missing, and private guest uids', async () 
   assert.deepEqual(h.mutableDatabaseSnapshot(), before);
 });
 
+test('browser pager fixture matches the serialized public card and initial state', async () => {
+  const channel = h.seedChannel({ name: 'Alpha', guestVisible: true });
+  const video = card({ channelId: channel.id });
+  h.seedVideo(video);
+  const cookie = h.sessionCookie(h.seedUser()).header;
+  const baked = h.parseBaked(await h.readHtml(await h.noOrigin('/feed', { cookie })));
+  assert.deepEqual(baked['feed-card-pager'], feedPagerState({ cards: [video] }));
+});
+
 async function comparePage(path, query, options = {}, id = 'feed-card-pager') {
   const baked = h.parseBaked(await h.readHtml(await h.noOrigin(path, options)))[id];
   const { cards, page, pageSize, pageCount, total } = baked;
@@ -688,6 +698,10 @@ test('manual pagination and since retain videos after channel deletion', async (
   for (let i = 0; i < 42; i++) h.seedVideo({ channelId: 1, sourceType: 'manual' });
 
   const user = { cookie: h.sessionCookie(h.seedUser()).header };
+  const first = await comparePage('/feed/manual', 'tag=manual&page=1', user);
+  assert.equal(first.page, 1);
+  assert.equal(first.cards.length, 42);
+  assert.ok(first.cards.every((item) => item.uid !== orphan.uid));
   const last = await comparePage('/feed/manual?page=2', 'tag=manual&page=2', user);
   assert.equal(last.total, 43);
   assert.equal(last.pageCount, 2);

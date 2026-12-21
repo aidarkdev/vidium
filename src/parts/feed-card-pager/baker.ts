@@ -1,5 +1,6 @@
 import { loadFeedPage } from '../../catalog/feed.ts';
-import type { ViewerMode } from '../../lib/guest-access.ts';
+import type { MediaStatus } from '../../catalog/video-types.ts';
+import type { MediaKind, ViewerMode } from '../../lib/guest-access.ts';
 import { t } from '../../pages/lang.ts';
 
 interface FeedCardPagerBakeContext {
@@ -12,7 +13,25 @@ interface FeedCardPagerBakeContext {
   showPolitics?: boolean;
 }
 
-function strings(lang: string): Record<string, string> {
+export type FeedCardPagerState = ReturnType<typeof loadFeedPage> & {
+  activeTag: string;
+  activeChannelId: number;
+  loading: boolean;
+  error: string;
+  pollingIds: string[];
+  patchCardStatusUpdates: { id: string; videoStatus?: MediaStatus; audioStatus?: MediaStatus }[];
+  localQueueItems: {
+    uid: string;
+    type: MediaKind;
+    title: string;
+    status: string;
+    addedAt: number;
+    entryId?: string;
+  }[];
+  strings: ReturnType<typeof strings>;
+};
+
+function strings(lang: string) {
   return {
     watch: t(lang, 'card.watch'),
     listen: t(lang, 'card.listen'),
@@ -34,7 +53,7 @@ function strings(lang: string): Record<string, string> {
 
 export function bakeFeedCardPager(ctx: FeedCardPagerBakeContext): {
   id: string;
-  state: Record<string, unknown>;
+  state: FeedCardPagerState;
 } {
   const activeChannelId = ctx.activeChannelId ?? 0;
   const activeTag = ctx.activeTag ?? 'all';

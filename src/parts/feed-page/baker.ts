@@ -10,16 +10,18 @@ import {
 import type { ViewerMode } from '../../lib/guest-access.ts';
 import { t } from '../../pages/lang.ts';
 
-interface FeedBakeContext {
+export interface FeedBakeContext {
   lang: string;
   params: Record<string, string>;
   sidebarMode?: 'channels' | 'tags';
   viewerMode?: ViewerMode;
 }
 
-type PageBakeResult = { ok: true; id: string; state: Record<string, unknown> } | { ok: false };
-
-type SuccessfulPageBake = Extract<PageBakeResult, { ok: true }>;
+export interface SuccessfulPageBake {
+  ok: true;
+  id: string;
+  state: ReturnType<typeof sharedFeedState> & { title: string };
+}
 
 interface SystemFeedLink {
   href: string;
@@ -114,7 +116,7 @@ export function bakeFeedPage(ctx: FeedBakeContext): SuccessfulPageBake {
   };
 }
 
-export function bakeChannelPage(ctx: FeedBakeContext): PageBakeResult {
+export function bakeChannelPage(ctx: FeedBakeContext): SuccessfulPageBake | { ok: false } {
   const isGuest = ctx.viewerMode === 'guest';
   const channelId = parseInt(ctx.params.id, 10);
   const channel = getChannelById(channelId);

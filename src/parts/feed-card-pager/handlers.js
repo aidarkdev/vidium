@@ -1,6 +1,5 @@
 import { addQueueItem, pendingStatuses, validMediaType } from '../../static/js/media-queue.js';
-import { cardHtml } from '../feed-page/template.js';
-import { cardsHtml, pagerHtml } from './template.js';
+import { cardHtml, cardsHtml, pagerHtml } from './template.js';
 
 function normalizePage(value, fallback) {
   const page = Number.parseInt(String(value), 10);

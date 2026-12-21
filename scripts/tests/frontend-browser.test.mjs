@@ -1244,7 +1244,7 @@ browserTest(
     await mountRealPart(page, {
       partName: 'feed-card-pager',
       id: 'feed-card-pager',
-      state: feedPagerState(),
+      state: feedPagerState({ pageSize: 1, pageCount: 3, total: 3 }),
     });
     assert.equal(
       await page.locator('.feed-pager-controls [data-action="refresh-cards"]').count(),
@@ -1273,17 +1273,14 @@ browserTest(
 );
 
 browserTest(
-  'feed card pager aborts the previous page request when a new navigation starts',
+  'channel pager aborts a pending request on Back and preserves Forward history',
   async (page) => {
-    let releaseSecond;
-    let secondStarted = false;
+    const second = Promise.withResolvers();
     await page.route('**/api/feed/cards?*', async (route) => {
-      const requestedPage = Number(new URL(route.request().url()).searchParams.get('page'));
+      const params = new URL(route.request().url()).searchParams;
+      const requestedPage = Number(params.get('page'));
       if (requestedPage === 2) {
-        secondStarted = true;
-        await new Promise((resolve) => {
-          releaseSecond = resolve;
-        });
+        await second.promise;
       }
       await route
         .fulfill({
@@ -1306,8 +1303,14 @@ browserTest(
     });
     await mountRealPart(page, {
       partName: 'feed-card-pager',
-      id: 'feed-card-pager',
-      state: feedPagerState(),
+      id: 'channel-card-pager-2',
+      state: feedPagerState({
+        activeChannelId: 2,
+        activeTag: '',
+        pageSize: 1,
+        pageCount: 3,
+        total: 3,
+      }),
     });
     await page.evaluate(() => {
       const nativeFetch = window.fetch;
@@ -1318,25 +1321,31 @@ browserTest(
         });
         return nativeFetch(...args);
       };
-      history.pushState({}, '', '?page=2');
-      dispatchEvent(new PopStateEvent('popstate'));
+      history.pushState({}, '', '/channel/2?page=3');
+      history.pushState({}, '', '/channel/2');
     });
-    await page.waitForFunction(
-      () => window.__VIDIUM_TEST__.instances['feed-card-pager'].state.loading,
-    );
-    await page.waitForFunction(() => window.__abortCount === 0);
-    assert.equal(secondStarted, true);
-
-    await page.evaluate(() => {
-      history.pushState({}, '', '?page=3');
-      dispatchEvent(new PopStateEvent('popstate'));
-    });
+    const started = page.waitForRequest('**/api/feed/cards?*');
+    await page.locator('.feed-pager-page[data-page="2"]').click();
+    const params = new URL((await started).url()).searchParams;
+    assert.equal(params.get('channelId'), '2');
+    assert.equal(params.has('tag'), false);
+    await page.goBack();
     await page.waitForFunction(() => window.__abortCount === 1);
+    second.resolve();
     await page.waitForFunction(
-      () => window.__VIDIUM_TEST__.instances['feed-card-pager'].state.page === 3,
+      () => window.__VIDIUM_TEST__.instances['channel-card-pager-2'].state.page === 3,
     );
-    releaseSecond();
-    assert.equal((await partState(page, 'feed-card-pager')).page, 3);
+    assert.match(page.url(), /\/channel\/2\?page=3$/);
+    assert.equal(await page.locator('.card-title-text').textContent(), 'Page 3');
+    assert.equal(await page.locator('.feed-pager-nav').last().isDisabled(), true);
+
+    await page.goForward();
+    assert.match(page.url(), /\/channel\/2$/);
+    await page.waitForFunction(
+      () => window.__VIDIUM_TEST__.instances['channel-card-pager-2'].state.page === 1,
+    );
+    assert.equal(await page.locator('.card-title-text').textContent(), 'Page 1');
+    assert.equal(await page.locator('.feed-pager-nav').first().isDisabled(), true);
   },
 );
 
@@ -1353,21 +1362,21 @@ browserTest('feed card pager exposes error state for HTTP and JSON failures', as
   await mountRealPart(page, {
     partName: 'feed-card-pager',
     id: 'feed-card-pager',
-    state: feedPagerState(),
+    state: feedPagerState({ pageSize: 1, pageCount: 3, total: 3 }),
   });
 
   await page.locator('.feed-pager-page[data-page="2"]').click();
   await page.waitForFunction(
-    () => window.__VIDIUM_TEST__.instances['feed-card-pager'].state.error === 'Request failed',
+    () => window.__VIDIUM_TEST__.instances['feed-card-pager'].state.error === 'Failed to load page',
   );
-  assert.equal(await page.locator('[data-ref="message"]').textContent(), 'Request failed');
+  assert.equal(await page.locator('[data-ref="message"]').textContent(), 'Failed to load page');
 
   await page.locator('.feed-pager-page[data-page="2"]').click();
   await page.waitForFunction(
     () => window.__VIDIUM_TEST__.instances['feed-card-pager'].state.loading === false,
   );
   assert.equal(calls, 2);
-  assert.equal((await partState(page, 'feed-card-pager')).error, 'Request failed');
+  assert.equal((await partState(page, 'feed-card-pager')).error, 'Failed to load page');
 });
 
 browserTest('feed card download patches the card, local queue, and polling ids', async (page) => {
@@ -1476,11 +1485,31 @@ browserTest(
       partName: 'feed-card-pager',
       id: 'feed-card-pager',
       state: feedPagerState({
-        cards: [card({ videoStatus: 'queued' }), card({ uid: UID_TWO, title: 'Second video' })],
+        cards: [
+          card({
+            videoStatus: 'queued',
+            title: '<b>News</b> & "updates"',
+            channelName: '<em>Alpha</em>',
+            date: '<b>bad</b>',
+          }),
+          card({ uid: UID_TWO, title: 'Second video' }),
+        ],
         total: 2,
         pageSize: 2,
       }),
     });
+    const checkEscaping = async () => {
+      assert.equal(
+        await page.locator('.card-title-text').first().textContent(),
+        '<b>News</b> & "updates"',
+      );
+      assert.equal(await page.locator('.card-channel').first().textContent(), '<em>Alpha</em>');
+      assert.deepEqual(await page.locator('.card-date').allTextContents(), [
+        '<b>bad</b>',
+        '15-08-2026',
+      ]);
+    };
+    await checkEscaping();
     await page.evaluate(() => {
       window.__firstCard = document.querySelector(`[data-id="${'video_uid_0000001'}"]`);
       window.__secondCard = document.querySelector(`[data-id="${'video_uid_0000002'}"]`);
@@ -1501,6 +1530,7 @@ browserTest(
       pollingIds: window.__VIDIUM_TEST__.instances['feed-card-pager'].state.pollingIds,
     }));
     assert.deepEqual(result, { firstReplaced: true, secondPreserved: true, pollingIds: [] });
+    await checkEscaping();
   },
 );
 
@@ -2005,7 +2035,7 @@ for (const failure of ['invalid JSON', 'getItem', 'setItem']) {
       await page
         .locator(`[data-action="download"][data-id="${UID_ONE}"][data-type="video"]`)
         .click();
-      await page.getByText('Storage failed').waitFor();
+      await page.getByText('This browser could not access the saved queue').waitFor();
       const state = await partState(page, 'pager');
       assert.equal(state.cards[0].videoStatus, 'queued');
       assert.deepEqual(state.pollingIds, [UID_ONE]);
