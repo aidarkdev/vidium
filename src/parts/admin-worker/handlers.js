@@ -25,6 +25,10 @@ async function updateWorker(part, limits) {
 }
 
 export default {
+  onMount(part) {
+    // Baked state survives remounts, but an in-flight request belongs to one instance.
+    part.set('workerBusy', false);
+  },
   onDestroy(part) {
     part.private.request?.abort();
   },

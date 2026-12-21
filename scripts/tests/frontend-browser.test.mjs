@@ -1822,10 +1822,12 @@ browserTest('built admin page isolates worker requests, errors and retries', asy
   assert.deepEqual(errors, []);
 });
 
-browserTest('destroying the admin page aborts its pending worker request', async (page) => {
+browserTest('admin worker aborts on destroy and can refresh after remount', async (page) => {
   await mountAdmin(page);
   await page.evaluate(() => {
+    const originalFetch = window.fetch;
     window.fetch = (_url, { signal }) => {
+      window.fetch = originalFetch;
       window.workerSignal = signal;
       return new Promise((_, reject) =>
         signal.addEventListener('abort', () => reject(signal.reason)),
@@ -1835,8 +1837,23 @@ browserTest('destroying the admin page aborts its pending worker request', async
   await page.locator('[data-action="worker-refresh"]').click();
   await destroyPart(page, 'admin-page');
   assert.equal(await page.evaluate(() => window.workerSignal.aborted), true);
-  await mountAdmin(page);
+  await mountRealPart(page, { partName: 'admin-page', id: 'admin-page' });
   assert.equal(await page.locator('#admin-worker').count(), 1);
+  await page.route('**/api/admin/worker-limits', (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        limits: { media_slots: 3, thumbnail_slots: 1, ytdlp_limit: 2 },
+        processing: { catalog: 0, media: 2, thumbnail: 0 },
+      },
+    }),
+  );
+  await page.locator('[data-action="worker-refresh"]').click();
+  await page
+    .locator('[data-ref="workerSummary"]')
+    .filter({ hasText: 'Media 3' })
+    .waitFor({ timeout: 3000 });
+  assert.equal(await page.locator('[data-ref="media_slots"]').inputValue(), '3');
 });
 
 browserTest(
