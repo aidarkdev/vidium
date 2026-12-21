@@ -6,13 +6,16 @@ This document describes server-side data loading and baked-state assembly for fr
 
 The application server has three separate layers:
 
-1. **Handlers** — HTTP boundary. They read `req/res`, require sessions, parse params/forms, choose status codes, and call one page renderer.
+1. **Handlers** — HTTP boundary. They read `req/res`, check access, parse params/forms, choose status codes, and call one page renderer.
 2. **Page renderers** (`src/pages/*`) — assemble the HTML shell. They call server-side bakers, build flat baked JSON, and place mount scripts.
 3. **Part bakers** (`src/parts/*/baker.ts`) — server-only data loaders/state builders colocated with the part whose state they produce.
 
 Handlers should not manually load page data from the DB for HTML pages. DB/API access for page state belongs in server-side bakers.
 
-Handlers also own authorization. They choose `requireSession` or `requireAdmin` before calling a page renderer. Page renderers and bakers receive already-authorized context and must not be used as the security boundary.
+Handlers own authorization. Before calling a page renderer, use `requireSession`
+for pages that require login, `requireAdmin` for admin-only pages, or
+`getOptionalSession` for public pages that distinguish guests from signed-in users.
+Page renderers and bakers receive already-authorized context and must not be used as the security boundary.
 
 ## Handler Shape
 
