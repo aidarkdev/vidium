@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { createHttpHarness } from './http-test-helpers.mjs';
 import {
   createFrontendBrowserHarness,
   destroyPart,
@@ -13,6 +17,7 @@ import {
   UID_ONE,
   UID_TWO,
   adminState,
+  adminWorkerState,
   card,
   feedPageState,
   feedPagerState,
@@ -54,6 +59,11 @@ async function mountCustomPart(page, { id, state = {}, params = {}, source }) {
     },
     { instanceId: id, mountParams: params, moduleSource: source },
   );
+}
+
+async function mountAdmin(page, state = adminState()) {
+  await preparePage(page, { 'admin-page': state, 'admin-worker': adminWorkerState() });
+  await mountRealPart(page, { partName: 'admin-page', id: 'admin-page' });
 }
 
 function cinemaState(isAdmin = true) {
@@ -1682,11 +1692,7 @@ browserTest(
       alerts.push(dialog.message());
       await dialog.accept();
     });
-    await mountRealPart(page, {
-      partName: 'admin-page',
-      id: 'admin-page',
-      state: adminState(),
-    });
+    await mountAdmin(page);
 
     const autoVideo = page.locator(
       '[data-action="admin-channel-auto-download"][data-media-type="video"]',
@@ -1727,22 +1733,129 @@ browserTest(
   },
 );
 
+browserTest('built admin page isolates worker requests, errors and retries', async (page, t) => {
+  const out = await mkdtemp(join(tmpdir(), 'vidium-admin-assets-'));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  execFileSync(process.execPath, ['scripts/prepare-static.ts', '--out', out]);
+  const manifest = join(out, 'asset-manifest.json');
+  const assets = Object.values(JSON.parse(await readFile(manifest, 'utf8')));
+  assert.ok(!assets.some((path) => path.includes('baker') || path.endsWith('.ts')));
+  const proxyStatus = join(out, 'proxy.json');
+  await writeFile(proxyStatus, JSON.stringify({ ok: true, checkedAt: new Date().toISOString() }));
+  const h = await createHttpHarness('admin-browser', {
+    YTDLP_PROXY: 'http://proxy.invalid',
+    PROXY_STATUS_PATH: proxyStatus,
+  });
+  t.after(() => h.close());
+  const { loadAssetManifest } = await import('../../src/lib/assets.ts');
+  loadAssetManifest(manifest);
+  const cookie = h.sessionCookie(h.seedUser({ role: 'admin' })).header;
+  const channel = h.seedChannel();
+  const html = await h.readHtml(await h.noOrigin('/admin', { cookie }));
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+  await page.addInitScript(() => delete Navigator.prototype.serviceWorker);
+  await page.route('**/*', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/admin') return route.fulfill({ contentType: 'text/html', body: html });
+    if (assets.includes(path)) return route.fulfill({ path: join(out, path) });
+    return route.fulfill({ status: 204 });
+  });
+  const requests = [];
+  const pending = Promise.withResolvers();
+  await page.route('**/api/admin/worker-limits', async (route) => {
+    const method = route.request().method();
+    requests.push(method);
+    if (method === 'POST') {
+      await pending.promise;
+      return route.fulfill({ json: { ok: false } });
+    }
+    return route.fulfill({
+      json: {
+        ok: true,
+        limits: { media_slots: 3, thumbnail_slots: 0, ytdlp_limit: 4 },
+        processing: { catalog: 0, media: 2, thumbnail: 1 },
+      },
+    });
+  });
+  await page.goto(`${harness.origin}/admin`);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
+  assert.equal(await page.locator('#admin-worker').count(), 1);
+  assert.equal(
+    await page
+      .locator(
+        '.admin-proxy-status + .admin-disk-status + #admin-worker + section [data-ref="shortsCleaner"]',
+      )
+      .count(),
+    1,
+  );
+  await page.locator('a[href="#admin-worker"]').click();
+  assert.equal(new URL(page.url()).hash, '#admin-worker');
+  await page.locator('#admin-worker a').click();
+  assert.equal(new URL(page.url()).hash, '#admin-contents');
+  const tags = page.locator(`#admin-channel-tags-${channel.id} input[name="tags"]`);
+  await tags.fill('unsaved');
+  const tables = await page.locator('.admin-page table').elementHandles();
+  assert.ok(tables.length);
+  const media = page.locator('[data-ref="media_slots"]');
+  await media.selectOption('0');
+  await page.locator('[data-action="worker-save"]').dblclick();
+  assert.equal(await media.isDisabled(), true);
+  pending.resolve();
+  const error = page.locator('#admin-worker [role="alert"]');
+  await error.filter({ hasText: 'Action failed' }).waitFor();
+  assert.equal(await media.inputValue(), '0');
+  await page.locator('[data-action="worker-refresh"]').click();
+  await page
+    .locator('[data-ref="workerSummary"]')
+    .filter({ hasText: 'Thumbnails 0 (paused)' })
+    .waitFor();
+  assert.equal(await media.inputValue(), '3');
+  assert.equal(await error.textContent(), '');
+  assert.deepEqual(requests, ['POST', 'GET']);
+  assert.equal(await tags.inputValue(), 'unsaved');
+  for (const table of tables) assert.ok(await table.evaluate((el) => el.isConnected));
+  assert.deepEqual(errors, []);
+});
+
+browserTest('destroying the admin page aborts its pending worker request', async (page) => {
+  await mountAdmin(page);
+  await page.evaluate(() => {
+    window.fetch = (_url, { signal }) => {
+      window.workerSignal = signal;
+      return new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason)),
+      );
+    };
+  });
+  await page.locator('[data-action="worker-refresh"]').click();
+  await destroyPart(page, 'admin-page');
+  assert.equal(await page.evaluate(() => window.workerSignal.aborted), true);
+  await mountAdmin(page);
+  assert.equal(await page.locator('#admin-worker').count(), 1);
+});
+
 browserTest(
   'worker limits show saved pauses separately from processing and restore defaults',
   async (page) => {
-    const state = adminState();
+    const state = adminWorkerState();
     const requests = [];
     let limits = state.defaultLimits;
     await page.route('**/api/admin/worker-limits', async (route) => {
       if (route.request().method() === 'POST') {
-        limits = route.request().postDataJSON();
-        requests.push(limits);
+        const submitted = route.request().postDataJSON();
+        requests.push(submitted);
+        limits = requests.length === 1 ? { ...submitted, ytdlp_limit: 4 } : submitted;
       }
       await route.fulfill({
         json: { ok: true, limits, processing: { catalog: 1, media: 3, thumbnail: 2 } },
       });
     });
-    await mountRealPart(page, { partName: 'admin-page', id: 'admin-page', state });
+    await mountRealPart(page, { partName: 'admin-worker', id: 'admin-worker', state });
     const summary = page.locator('[data-ref="workerSummary"]');
     const media = page.locator('[data-ref="media_slots"]');
     await media.selectOption('0');
@@ -1751,6 +1864,8 @@ browserTest(
     assert.doesNotMatch(await summary.textContent(), /paused/);
     await page.locator('[data-action="worker-save"]').click();
     await summary.filter({ hasText: 'Media 0 (paused)' }).waitFor();
+    assert.equal(await page.locator('[data-ref="ytdlp_limit"]').inputValue(), '4');
+    assert.match(await summary.textContent(), /yt-dlp 4/);
     assert.match(
       await summary.textContent(),
       /Jobs in progress: Catalog 1 · Media 3 · Thumbnails 2/,
@@ -1783,7 +1898,7 @@ browserTest(
       await route.fulfill({ status: 500, json: { error: 'Could not save' } });
     });
     page.on('dialog', (dialog) => dialog.accept());
-    await mountRealPart(page, { partName: 'admin-page', id: 'admin-page', state: adminState() });
+    await mountAdmin(page);
     const input = page.locator('[data-action="admin-shorts-cleaner"]');
     assert.equal(await input.isChecked(), false);
     await input.click();
@@ -1849,10 +1964,9 @@ browserTest(
       readyAt: '',
       createdAt: '2026-08-15',
     };
-    await mountRealPart(page, {
-      partName: 'admin-page',
-      id: 'admin-page',
-      state: adminState({
+    await mountAdmin(
+      page,
+      adminState({
         jobs: [
           adminState().jobs[0],
           { ...adminState().jobs[0], id: 11, youtubeId: 'yt-two', type: 'download_audio' },
@@ -1865,7 +1979,7 @@ browserTest(
           { status: 'ready', videoCount: 0, audioCount: 1 },
         ],
       }),
-    });
+    );
 
     const deleteVideo = page.locator('[data-action="admin-delete-video"]');
     await deleteVideo.click();
@@ -1928,7 +2042,7 @@ browserTest(
     );
     const job = adminState().jobs[0];
     const state = adminState({ jobs: [job, { ...job, id: 11, status: 'processing' }] });
-    await mountRealPart(page, { partName: 'admin-page', id: 'admin-page', state });
+    await mountAdmin(page, state);
     const active = page.locator('[data-job-id="11"]');
     const stale = page.locator('[data-job-id="10"]');
     assert.equal(await active.isDisabled(), true);
@@ -1976,11 +2090,7 @@ browserTest(
       alerts.push(dialog.message());
       await dialog.accept();
     });
-    await mountRealPart(page, {
-      partName: 'admin-page',
-      id: 'admin-page',
-      state: adminState(),
-    });
+    await mountAdmin(page);
     const role = page.locator('[data-action="admin-user-role"][data-user-id="2"]');
     await role.click();
     await page.waitForFunction(

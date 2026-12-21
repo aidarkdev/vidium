@@ -164,6 +164,11 @@ test('worker limits are admin only, strict, atomic, and separate from processing
     limits,
     processing: { catalog: 1, media: 2, thumbnail: 0 },
   });
+  const baked = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie })));
+  assert.deepEqual(baked['admin-worker'].workerStatus, {
+    limits,
+    processing: { catalog: 1, media: 2, thumbnail: 0 },
+  });
   for (const invalid of [
     null,
     [],
@@ -211,16 +216,18 @@ test('global cleaner switch persists strict admin booleans and is baked in both 
     { ok: true, enabled: true },
   );
   assert.equal(setting(), 1);
-  const enState = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie: en.header })))[
-    'admin-page'
-  ];
-  const ruState = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie: ru.header })))[
-    'admin-page'
-  ];
+  const enBaked = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie: en.header })));
+  const ruBaked = h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie: ru.header })));
+  const enState = enBaked['admin-page'];
+  const ruState = ruBaked['admin-page'];
   assert.equal(enState.shortsCleanerEnabled, true);
   assert.equal(ruState.shortsCleanerEnabled, true);
   assert.notEqual(enState.shortsCleanerLabel, ruState.shortsCleanerLabel);
-  assert.notEqual(enState.workerLabels.hint, ruState.workerLabels.hint);
+  assert.notEqual(
+    enBaked['admin-worker'].workerLabels.hint,
+    ruBaked['admin-worker'].workerLabels.hint,
+  );
+  assert.notEqual(enBaked['admin-worker'].errorLabel, ruBaked['admin-worker'].errorLabel);
 });
 
 test('admin HTML authorization redirects guests, forbids users, and renders for admins', async () => {
@@ -235,7 +242,14 @@ test('admin HTML authorization redirects guests, forbids users, and renders for 
   const baked = h.parseBaked(
     await h.readHtml(await h.noOrigin('/admin', { cookie: adminSession.header })),
   );
-  assert.ok(baked['admin-page']);
+  const worker = baked['admin-worker'];
+  for (const key of ['workerStatus', 'defaultLimits', 'workerBusy', 'workerLabels']) {
+    assert.ok(key in worker);
+    assert.ok(!(key in baked['admin-page']));
+  }
+  assert.equal(worker.title, baked['admin-page'].sections.worker);
+  assert.equal(worker.workerBusy, false);
+  assert.deepEqual(worker.workerStatus.limits, worker.defaultLimits);
   assert.equal(baked['nav-controls'].isAdmin, true);
   assert.deepEqual(h.mutableDatabaseSnapshot(), before);
 });

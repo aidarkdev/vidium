@@ -1,3 +1,5 @@
+import { destroy, mount } from '../../engine/core.js';
+import adminWorker from '../admin-worker/index.js';
 import {
   jobsHead,
   channelsHead,
@@ -11,7 +13,6 @@ import {
   table,
   usersHead,
   videoHead,
-  workerSummary,
 } from './template.js';
 
 async function postJson(url, body) {
@@ -83,31 +84,14 @@ function applySummaryReset(summary, beforeRow, resetStatus) {
   return next;
 }
 
-async function updateWorker(part, limits) {
-  if (part.state.workerBusy) return;
-  part.set({ workerBusy: true, errorMessage: '' });
-  try {
-    const url = '/api/admin/worker-limits';
-    const data = limits ? await postJson(url, limits) : await (await fetch(url)).json();
-    if (!data.ok) throw new Error('unavailable');
-    part.set('workerStatus', { limits: data.limits, processing: data.processing });
-  } catch {
-    part.set('errorMessage', part.state.actions.error);
-  } finally {
-    part.set('workerBusy', false);
-  }
-}
-
 export default {
+  onMount(part) {
+    part.private.worker = mount(adminWorker, { id: 'admin-worker' });
+  },
+  onDestroy(part) {
+    destroy(part.private.worker);
+  },
   events: {
-    'click [data-action="worker-save"]': (part) =>
-      updateWorker(part, {
-        media_slots: Number(part.refs.media_slots.value),
-        thumbnail_slots: Number(part.refs.thumbnail_slots.value),
-        ytdlp_limit: Number(part.refs.ytdlp_limit.value),
-      }),
-    'click [data-action="worker-reset"]': (part) => updateWorker(part, part.state.defaultLimits),
-    'click [data-action="worker-refresh"]': (part) => updateWorker(part),
     'change [data-action="admin-shorts-cleaner"]': async (part, event) => {
       if (part.state.shortsCleanerSaving) return;
       const enabled = event.target.checked;
@@ -339,14 +323,6 @@ export default {
     },
   },
   state: {
-    workerBusy: (part, value) => {
-      part.refs.workerFields.disabled = value;
-    },
-    workerStatus: (part, value) => {
-      part.refs.workerSummary.textContent = workerSummary(part.state);
-      for (const key of Object.keys(part.state.defaultLimits))
-        part.refs[key].value = String(value.limits[key]);
-    },
     shortsCleanerEnabled: (part, value) => {
       part.refs.shortsCleaner.checked = value;
     },
