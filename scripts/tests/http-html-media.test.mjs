@@ -92,6 +92,37 @@ test('guest and authenticated feed HTML bake public and private catalogs correct
   assert.deepEqual(h.mutableDatabaseSnapshot(), before);
 });
 
+test('feed and channel shells wire stable page and pager IDs to the same navigation', async () => {
+  const { publicChannel } = seedCatalog();
+  const id = publicChannel.id;
+  const cookie = h.sessionCookie(h.seedUser(), {
+    lang: 'en',
+    sidebarMode: 'tags',
+    showPolitics: false,
+  }).header;
+  for (const [path, pageId, pagerId, tag, channelId, mode] of [
+    ['/feed', 'feed-page', 'feed-card-pager', 'all', 0, 'tags'],
+    ['/feed/public-tag', 'feed-page', 'feed-card-pager', 'public-tag', 0, 'tags'],
+    [`/channel/${id}`, `channel-page-${id}`, `channel-card-pager-${id}`, '', id, 'channels'],
+  ]) {
+    const html = await h.readHtml(await h.noOrigin(path, { cookie }));
+    const baked = h.parseBaked(html);
+    assert.deepEqual(
+      Object.keys(baked).sort(),
+      [pageId, pagerId, 'nav-controls', 'media-queue', 'back-top'].sort(),
+    );
+    assert.equal(baked['nav-controls'].showPolitics, false);
+    assert.equal(baked[pageId].sidebarMode, mode);
+    for (const key of [pageId, pagerId]) {
+      assert.equal(baked[key].activeTag, tag);
+      assert.equal(baked[key].activeChannelId, channelId);
+      assert.ok(html.includes(`mount-dot="mount-dot-${key}"`));
+    }
+    assert.ok(html.includes('"subscribe":{"editMode":"nav-controls.sidebarEdit"}'));
+  }
+  await h.readText(await h.noOrigin('/channel/999999', { cookie }), 404, 'Channel not found');
+});
+
 test('channel HTML exposes public channels to guests and private channels to users', async () => {
   const catalog = seedCatalog();
   const user = h.seedUser({ login: 'channel-html-user' });

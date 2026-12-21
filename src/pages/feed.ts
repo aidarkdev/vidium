@@ -1,27 +1,36 @@
-import { bakeFeedPage } from '../parts/feed-page/baker.ts';
+import {
+  bakeFeedPage,
+  type FeedBakeContext,
+  type SuccessfulPageBake,
+} from '../parts/feed-page/baker.ts';
 import { bakeFeedCardPager } from '../parts/feed-card-pager/baker.ts';
-import type { ViewerMode } from '../lib/guest-access.ts';
 import { mountScript, renderPartPage } from './part-page.ts';
 
-interface FeedRenderContext {
-  lang: string;
-  params: Record<string, string>;
+export interface FeedRenderContext extends FeedBakeContext {
   isAdmin: boolean;
-  sidebarMode?: 'channels' | 'tags';
   page?: number;
-  viewerMode?: ViewerMode;
   showPolitics?: boolean;
 }
 
 export function renderFeedPage(ctx: FeedRenderContext): string {
-  const page = bakeFeedPage(ctx);
-  const pager = bakeFeedCardPager({
+  return renderFeedLayout(ctx, bakeFeedPage(ctx), {
     id: 'feed-card-pager',
+    showPolitics: ctx.showPolitics,
+  });
+}
+
+export function renderFeedLayout(
+  ctx: FeedRenderContext,
+  page: SuccessfulPageBake,
+  options: { id: string; showPolitics?: boolean },
+): string {
+  const pager = bakeFeedCardPager({
+    ...options,
     lang: ctx.lang,
     page: ctx.page,
-    activeTag: ctx.params.tag ?? 'all',
+    activeTag: page.state.activeTag,
+    activeChannelId: page.state.activeChannelId,
     viewerMode: ctx.viewerMode,
-    showPolitics: ctx.showPolitics,
   });
 
   return renderPartPage({

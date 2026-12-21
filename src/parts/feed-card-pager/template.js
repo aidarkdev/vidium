@@ -1,5 +1,93 @@
 import { escape as htmlEscape } from '../../engine/core.js';
-import { cardHtml } from '../feed-page/template.js';
+
+function formatDate(iso) {
+  if (!iso || iso.length < 10) return htmlEscape(iso);
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  return `${d}-${m}-${y}`;
+}
+
+function formatDuration(seconds) {
+  const n = Number(seconds || 0);
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  const s = n % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function actionButton(id, type, status, strings) {
+  if (status === 'ready') {
+    const href = type === 'video' ? `/v/${htmlEscape(id)}` : `/a/${htmlEscape(id)}`;
+    const label = type === 'video' ? strings.watch : strings.listen;
+    return `<a class="btn btn-${type}" href="${href}">${htmlEscape(label)}</a>`;
+  }
+
+  if (status === 'downloading') {
+    return `<span
+      class="btn btn-${type} btn-pending"
+      data-id="${htmlEscape(id)}"
+      data-type="${type}"
+    >${htmlEscape(strings.downloading)}</span>`;
+  }
+
+  if (status === 'queued') {
+    const hint = htmlEscape(type === 'video' ? strings.promoteVideo : strings.promoteAudio);
+    return `<button type="button"
+      class="btn btn-${type} btn-queued"
+      data-action="download"
+      data-id="${htmlEscape(id)}"
+      data-type="${type}"
+      title="${hint}"
+      aria-label="${htmlEscape(strings.queued)}: ${hint}"
+    >${htmlEscape(strings.queued)} ↑</button>`;
+  }
+
+  const label = type === 'video' ? strings.downloadVideo : strings.downloadAudio;
+  return `<button
+    class="btn btn-${type}"
+    data-action="download"
+    data-id="${htmlEscape(id)}"
+    data-type="${type}"
+  >${htmlEscape(label)}</button>`;
+}
+
+function channelHtml(card) {
+  if (!card.channelName) return '';
+  if (!card.channelId) return `<div class="card-channel">${htmlEscape(card.channelName)}</div>`;
+
+  return `<a class="card-channel" href="/channel/${htmlEscape(String(card.channelId))}">${htmlEscape(card.channelName)}</a>`;
+}
+
+function durationHtml(card) {
+  if (!card.duration) return '';
+  return `<span class="card-duration">${formatDuration(card.duration)}</span>`;
+}
+
+export function cardHtml(card, strings) {
+  return `<article class="card" data-id="${htmlEscape(card.uid)}">
+    <img
+      class="card-thumb"
+      src="/t/${htmlEscape(card.uid)}"
+      alt="${htmlEscape(card.title)}"
+      loading="lazy"
+    >
+    <div class="card-body">
+      <h2 class="card-title">
+        ${channelHtml(card)}
+        <div class="card-title-text">${htmlEscape(card.title)}</div>
+      </h2>
+      <div class="card-meta">
+        <span class="card-date">${formatDate(card.date)}</span>
+        ${durationHtml(card)}
+      </div>
+      <div class="card-actions">
+        ${actionButton(card.uid, 'video', card.videoStatus, strings)}
+        ${actionButton(card.uid, 'audio', card.audioStatus, strings)}
+      </div>
+    </div>
+  </article>`;
+}
 
 export function cardsHtml(state) {
   return state.cards.map((card) => cardHtml(card, state.strings)).join('');
