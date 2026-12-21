@@ -11,7 +11,6 @@ import {
 } from '../../catalog/video-reports.ts';
 import { t } from '../../pages/lang.ts';
 import { shortsCleanerEnabled } from '../../lib/shorts-cleaner.ts';
-import { defaultLimits, workerStatus } from '../../queue/limits.ts';
 
 interface AdminBakeContext {
   lang: string;
@@ -29,20 +28,6 @@ export function bakeAdminPage(ctx: AdminBakeContext): {
     id: 'admin-page',
     state: {
       title,
-      workerStatus: workerStatus(),
-      defaultLimits,
-      workerBusy: false,
-      workerLabels: {
-        media: t(lang, 'admin.worker.media'),
-        thumbnail: t(lang, 'admin.worker.thumbnail'),
-        catalog: t(lang, 'admin.worker.catalog'),
-        saved: t(lang, 'admin.worker.saved'),
-        processing: t(lang, 'admin.worker.processing'),
-        paused: t(lang, 'admin.worker.paused'),
-        reset: t(lang, 'admin.worker.reset'),
-        refresh: t(lang, 'admin.worker.refresh'),
-        hint: t(lang, 'admin.worker.hint'),
-      },
       jobs: getRecentJobs(200),
       users: listUsers(),
       channels: getAllChannels(),

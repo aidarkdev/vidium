@@ -171,9 +171,13 @@ export function mediaQueueState(overrides = {}) {
   };
 }
 
-export function adminState(overrides = {}) {
+export function adminWorkerState() {
   return {
-    title: 'Admin',
+    title: 'Concurrent downloads',
+    contentsLink: 'Back',
+    saveLabel: 'Save',
+    errorLabel: 'Action failed',
+    errorMessage: '',
     workerStatus: {
       limits: { media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 },
       processing: { catalog: 0, media: 0, thumbnail: 0 },
@@ -191,6 +195,12 @@ export function adminState(overrides = {}) {
     },
     defaultLimits: { media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 },
     workerBusy: false,
+  };
+}
+
+export function adminState(overrides = {}) {
+  return {
+    title: 'Admin',
     jobs: [
       {
         id: 10,
