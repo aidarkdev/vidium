@@ -205,7 +205,7 @@ Authenticated user routes:
 - Full feed/channel/player pages, including private channels and non-public tags.
 - Authorized media entrypoints for private or not-yet-public media: `/media/v/:id`, `/media/a/:id`, `/t/:id`.
 - `POST /api/download` for video or audio, subject to the same nginx per-IP rate limit.
-- `POST /api/sidebar/mode`
+- `POST /api/sidebar/mode`, `POST /api/feed/politics`
 - `GET /api/since`
 
 The frontend may hide admin controls for non-admin users, but UI hiding is not authorization. Backend guards are authoritative so console/Postman calls cannot bypass role checks.
@@ -216,7 +216,7 @@ For a page request such as `/feed`:
 
 ```text
 browser -> nginx location / -> Node src/server.ts -> route handler
-handler -> require session / choose lang / pass params
+handler -> optional session / choose viewer mode and lang / pass params
 page renderer in src/pages/* -> server-side baker in src/parts/*/baker.ts
 baker -> DB/API data -> state
 page renderer -> renderPartPage -> HTML shell + __BAKED__ + mount scripts
@@ -255,7 +255,7 @@ Invalid fields return 400 `invalid request` unless noted below.
 
 Examples:
 
-- `POST /api/download` accepts `{ uid, type }`, resolves the internal `youtube_id`, and queues only media in `none` or `expired` status. Guests and authenticated users may request video or audio; guest requests are limited to guest-visible channels. A manual request promotes an existing pending job of the same kind and YouTube ID, including a pending retry, without adding a duplicate. The worker retains ownership of processing jobs. Lookup, promotion or insertion and the corresponding status write share a short SQLite write transaction.
+- `POST /api/download` accepts `{ uid, type }`, resolves the internal `youtube_id`, and queues `none` or `expired` media. It also repairs `queued` or `downloading` media with no active job. `ready` stays unchanged. Guests and authenticated users may request video or audio; guest requests are limited to guest-visible channels. A manual request promotes an existing pending job of the same kind and YouTube ID, including a pending retry, without adding a duplicate. The worker retains ownership of processing jobs. Lookup, promotion or insertion and the corresponding status write share a short SQLite write transaction.
 - `POST /api/sidebar/mode` stores the feed sidebar mode in session data.
 - `GET /api/status?ids=...` returns current DB media statuses for polling (comma-separated public `uid`s).
 - `GET /api/since?t=...` requires a session and returns up to 50 public cards, excluding marked Shorts. `t` is Unix milliseconds converted to ISO text. All, channel and custom tag queries compare `created_at > t` and order by date then creation time, newest first. Manual uses the same comparison but sorts by creation time then date. Ready requires ready video **or** audio, compares `ready_at > t` and sorts by `ready_at` descending. A positive `channelId` overrides `tag`, including `ready`. This endpoint ignores `showPolitics`.

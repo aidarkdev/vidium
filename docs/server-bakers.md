@@ -16,19 +16,9 @@ Handlers also own authorization. They choose `requireSession` or `requireAdmin` 
 
 ## Handler Shape
 
-A handler should call one page renderer:
-
-```ts
-export function handleFeed(req, res, params) {
-  const session = requireSession(req, res);
-  if (!session) return;
-
-  html(res, renderFeedPage({
-    lang: session.data.lang,
-    params,
-  }));
-}
-```
+A handler should call one page renderer. For example, [handleFeed](../src/handlers/feed.ts)
+uses `getOptionalSession`, redirects guests away from restricted tags and passes
+the viewer mode, preferences and page number to [renderFeedPage](../src/pages/feed.ts).
 
 The handler MUST NOT manually perform `bake + render` as two separate calls. This keeps HTTP concerns in handlers and page composition inside `src/pages/*`.
 
@@ -73,7 +63,9 @@ The page renderer:
 3. Generates the HTML string containing:
    - The engine module link (`<script type="module" src="/engine/core.js">` in head, or equivalent).
    - `<script type="application/json" id="__BAKED__">` with the baked JSON.
-   - One mount-script per instance, placed at the desired DOM location.
+   - One mount script per page-mounted instance. [The admin page](../src/pages/admin.ts)
+     bakes both `admin-page` and `admin-worker`, but only mounts `admin-page`
+     directly. The [parent owns the child anchor and lifecycle](frontend-parts.md#122-mount-script-structure).
 4. Keeps any page-level `MacroState contract` JSDoc near the mount-script composition current when `expose` or `subscribe` paths change.
 5. Returns the HTML string, or a typed absence result if the page cannot be rendered.
 
@@ -81,11 +73,12 @@ The page renderer MUST NOT emit server-rendered page bodies. It emits shell, bak
 
 ## Baked JSON
 
-Baked JSON is a flat object keyed by stable instance id:
+Baked JSON is a flat object keyed by stable instance id. Abbreviated feed example:
 
 ```json
 {
-  "feed-page": { "cards": [], "visibleCount": 0 },
+  "feed-page": { "activeTag": "all", "activeChannelId": 0 },
+  "feed-card-pager": { "cards": [], "page": 1, "total": 0 },
   "nav-controls": { "dropdownOpen": false },
   "back-top": { "visible": false }
 }

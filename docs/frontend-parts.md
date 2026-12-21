@@ -49,7 +49,7 @@ The tool **encourages explicit pagination over infinite scroll**: visible scale,
 | **Baker** | Server-side function colocated with a part. It may fetch data and returns page renderer metadata plus the object that becomes the instance's microState. It is never imported by the browser part module or the client engine. See `docs/server-bakers.md`. |
 | **Template** | Pure function `(state, part) => string`. Returns HTML string. Used for initial mount render and for explicit re-renders of regions. |
 | **Handlers** | Reactions to DOM events, microState changes, and lifecycle. Single export of `handlers.js`. |
-| **Mount script** | A `<script type="module">` block in the page HTML that imports a part module and calls `mount(...)`. One per instance. |
+| **Mount script** | A `<script type="module">` block in the page HTML that imports a part module and calls `mount(...)`. One per page-mounted instance. |
 | **Baked JSON** | The combined initial state assembled by page renderers and server-side bakers, embedded in the page as `<script type="application/json" id="__BAKED__">`. |
 | **Mirror field** | A field of `state` whose value is fed by a MacroState path declared in the instance's `subscribe` parameter. |
 | **Owner** | The instance that exposes a path in MacroState via `expose`. The only writer of that path. |
@@ -669,7 +669,7 @@ The page renderer links the engine in `<head>`:
 
 ### 12.2 Mount script structure
 
-For each instance, the page renderer embeds:
+For each instance mounted by the page renderer, it embeds:
 
 ```html
 <script mount-dot="mount-dot-product-card-42" type="module">
@@ -686,9 +686,15 @@ For each instance, the page renderer embeds:
 
 The script is the mount anchor. Implementations MAY locate it by `document.currentScript`, by a stable generated marker such as `mount-dot="mount-dot-${id}"`, or both. The rendered DOM is inserted at that position by replacing the anchor with `part.root`.
 
+For a child mounted by a part, the parent supplies the sole anchor. For example,
+[`admin-page`](../src/parts/admin-page/template.js) places a `<template mount-dot="mount-dot-admin-worker"></template>`
+between disk status and Shorts Cleaner. Its [handlers](../src/parts/admin-page/handlers.js)
+mount the child in `onMount` and destroy it in `onDestroy`. A second page mount
+script for that ID would duplicate the anchor.
+
 ### 12.3 Initialization order
 
-The order of mount scripts in HTML defines the order of instance initialization. This is also the order of owner registration in MacroState.
+The order of mount scripts in HTML defines the order of page-mounted instance initialization. This is also the order of their owner registration in MacroState.
 
 **Author rule:** an instance whose paths other instances subscribe to MUST appear earlier in the HTML than its subscribers.
 
