@@ -6,29 +6,22 @@ This document describes server-side data loading and baked-state assembly for fr
 
 The application server has three separate layers:
 
-1. **Handlers** — HTTP boundary. They read `req/res`, require sessions, parse params/forms, choose status codes, and call one page renderer.
+1. **Handlers** — HTTP boundary. They read `req/res`, check access, parse params/forms, choose status codes, and call one page renderer.
 2. **Page renderers** (`src/pages/*`) — assemble the HTML shell. They call server-side bakers, build flat baked JSON, and place mount scripts.
 3. **Part bakers** (`src/parts/*/baker.ts`) — server-only data loaders/state builders colocated with the part whose state they produce.
 
 Handlers should not manually load page data from the DB for HTML pages. DB/API access for page state belongs in server-side bakers.
 
-Handlers also own authorization. They choose `requireSession` or `requireAdmin` before calling a page renderer. Page renderers and bakers receive already-authorized context and must not be used as the security boundary.
+Handlers own authorization. Before calling a page renderer, use `requireSession`
+for pages that require login, `requireAdmin` for admin-only pages, or
+`getOptionalSession` for public pages that distinguish guests from signed-in users.
+Page renderers and bakers receive already-authorized context and must not be used as the security boundary.
 
 ## Handler Shape
 
-A handler should call one page renderer:
-
-```ts
-export function handleFeed(req, res, params) {
-  const session = requireSession(req, res);
-  if (!session) return;
-
-  html(res, renderFeedPage({
-    lang: session.data.lang,
-    params,
-  }));
-}
-```
+A handler should call one page renderer. For example, [handleFeed](../src/handlers/feed.ts)
+uses `getOptionalSession`, redirects guests away from restricted tags and passes
+the viewer mode, preferences and page number to [renderFeedPage](../src/pages/feed.ts).
 
 The handler MUST NOT manually perform `bake + render` as two separate calls. This keeps HTTP concerns in handlers and page composition inside `src/pages/*`.
 
@@ -73,7 +66,9 @@ The page renderer:
 3. Generates the HTML string containing:
    - The engine module link (`<script type="module" src="/engine/core.js">` in head, or equivalent).
    - `<script type="application/json" id="__BAKED__">` with the baked JSON.
-   - One mount-script per instance, placed at the desired DOM location.
+   - One mount script per page-mounted instance. [The admin page](../src/pages/admin.ts)
+     bakes both `admin-page` and `admin-worker`, but only mounts `admin-page`
+     directly. The [parent owns the child anchor and lifecycle](frontend-parts.md#122-mount-script-structure).
 4. Keeps any page-level `MacroState contract` JSDoc near the mount-script composition current when `expose` or `subscribe` paths change.
 5. Returns the HTML string, or a typed absence result if the page cannot be rendered.
 
@@ -81,11 +76,12 @@ The page renderer MUST NOT emit server-rendered page bodies. It emits shell, bak
 
 ## Baked JSON
 
-Baked JSON is a flat object keyed by stable instance id:
+Baked JSON is a flat object keyed by stable instance id. Abbreviated feed example:
 
 ```json
 {
-  "feed-page": { "cards": [], "visibleCount": 0 },
+  "feed-page": { "activeTag": "all", "activeChannelId": 0 },
+  "feed-card-pager": { "cards": [], "page": 1, "total": 0 },
   "nav-controls": { "dropdownOpen": false },
   "back-top": { "visible": false }
 }
