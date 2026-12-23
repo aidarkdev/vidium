@@ -7,7 +7,15 @@ test('live schema upgrades existing channels disabled and preserves settings acr
   const h = await createHttpHarness('live-migration');
   t.after(() => h.close());
   const { db } = h;
-  const restart = () => execFileSync(process.execPath, ['-e', `await import('./src/lib/db.ts')`]);
+  const restart = () => {
+    // Read the migrated schema from a fresh connection, as on a real restart.
+    db.close();
+    try {
+      execFileSync(process.execPath, ['-e', `await import('./src/lib/db.ts')`]);
+    } finally {
+      db.open();
+    }
+  };
   const { id } = h.seedChannel({ guestVisible: true, rssEnabled: false });
   db.exec(`DROP TABLE channel_live_status;
            DROP TABLE live_state;
