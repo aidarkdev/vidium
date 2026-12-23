@@ -126,16 +126,15 @@ using `cardHtml` from `parts/feed-card-pager/template.js`. **DOM updates belong 
 [baked state](server-bakers.md). **Check:** `http-download-feed`,
 `http-html-media`, `frontend-browser` (history and targeted updates).
 
-The session-only `/api/since` uses `getNewVideosSince`, which ignores the politics
-preference. Ready uses `ready_at`; other filters use `created_at`.
-See [API behavior](server-runtime.md#api-request-flow) and [open tasks](tasks.md).
+See [feed ordering and API behavior](server-runtime.md#api-request-flow)
+and [open tasks](tasks.md).
 
 ## Where to start a change
 
 | Change | Start in `src/` | What to verify |
 | --- | --- | --- |
 | Guest access | `lib/guest-access.ts`, `handlers/video.ts`, `catalog/feed.ts` | Hidden channels, status and direct media access: `http-html-media`, `http-download-feed` |
-| Feed filter | `catalog/feed-tags.ts`, `catalog/feed.ts`, `handlers/api-feed.ts` | Initial and paged results, counts, `/api/since`: `http-download-feed` |
+| Feed filter | `catalog/feed-tags.ts`, `catalog/feed.ts`, `handlers/api-feed.ts` | Initial and paged results, counts, politics preference: `http-download-feed` |
 | Job type | `queue/types.ts`, `queue/schema.ts`, `queue/repository.ts`, `queue/dispatcher.ts` | Migration, claims, invalid payloads: `worker-queue-migration`, `worker-queue`, `worker-runtime` |
 | Worker limits | `handlers/admin/worker.ts`, `queue/limits.ts`, `queue/consumer.ts` | Validation, pause and resize: `http-authorization-admin`, `worker-runtime` |
 | File format | `storage/paths.ts`, `downloader/`, `infrastructure/ytdlp.ts`, `infrastructure/ffmpeg.ts` | Output, remux and redirects: `worker-downloader`, `audio-remux`, `http-html-media` |

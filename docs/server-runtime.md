@@ -141,7 +141,7 @@ Expected result: HTTP 200, `cache-control: immutable`, not proxied Node 404. Use
 - Channel/admin: `/channel/:id`, `/admin`
 - Player pages: `/v/:id`, `/a/:id` (`:id` is the public video `uid`, not the internal YouTube id)
 - Authorized media entrypoints: `/media/v/:id`, `/media/a/:id`, `/t/:id` (same public `uid`; Node resolves to on-disk `{youtube_id}.*` files)
-- API: `/api/download`, `/api/sidebar/mode`, `/api/channel`, `/api/video`, `/api/channel/display-name`, `/api/channel/tags`, `/api/channel/auto-download`, `/api/channel/guest-visible`, `/api/channel/rss-enabled`, `/api/channel/reorder`, `/api/tag/reorder`, `/api/tag/delete`, `/api/admin/...`, `/api/status`, `/api/since`, `/api/feed/cards`
+- API: `/api/download`, `/api/sidebar/mode`, `/api/channel`, `/api/video`, `/api/channel/display-name`, `/api/channel/tags`, `/api/channel/auto-download`, `/api/channel/guest-visible`, `/api/channel/rss-enabled`, `/api/channel/reorder`, `/api/tag/reorder`, `/api/tag/delete`, `/api/admin/...`, `/api/status`, `/api/feed/cards`
 
 Handlers should remain the HTTP boundary: request/response, session, params/forms, redirects, status codes. Page HTML handlers should call one page renderer and should not manually load page data from the DB. Server-side part bakers handle page data loading and state building.
 
@@ -206,7 +206,6 @@ Authenticated user routes:
 - Authorized media entrypoints for private or not-yet-public media: `/media/v/:id`, `/media/a/:id`, `/t/:id`.
 - `POST /api/download` for video or audio, subject to the same nginx per-IP rate limit.
 - `POST /api/sidebar/mode`, `POST /api/feed/politics`
-- `GET /api/since`
 
 The frontend may hide admin controls for non-admin users, but UI hiding is not authorization. Backend guards are authoritative so console/Postman calls cannot bypass role checks.
 
@@ -258,7 +257,7 @@ Examples:
 - `POST /api/download` accepts `{ uid, type }`, resolves the internal `youtube_id`, and queues `none` or `expired` media. It also repairs `queued` or `downloading` media with no active job. `ready` stays unchanged. Guests and authenticated users may request video or audio; guest requests are limited to guest-visible channels. A manual request promotes an existing pending job of the same kind and YouTube ID, including a pending retry, without adding a duplicate. The worker retains ownership of processing jobs. Lookup, promotion or insertion and the corresponding status write share a short SQLite write transaction.
 - `POST /api/sidebar/mode` stores the feed sidebar mode in session data.
 - `GET /api/status?ids=...` returns current DB media statuses for polling (comma-separated public `uid`s).
-- `GET /api/since?t=...` requires a session and returns up to 50 public cards, excluding marked Shorts. `t` is Unix milliseconds converted to ISO text. All, channel and custom tag queries compare `created_at > t` and order by date then creation time, newest first. Manual uses the same comparison but sorts by creation time then date. Ready requires ready video **or** audio, compares `ready_at > t` and sorts by `ready_at` descending. A positive `channelId` overrides `tag`, including `ready`. This endpoint ignores `showPolitics`.
+- `GET /api/since` was retired after the browser switched to pagination and no external clients were identified. It returns 404 even with a session. Refresh with `GET /api/feed/cards?page=1` and read `cards` from the response. There is no `t` cutoff. Ordering is unchanged: newest first by date then `created_at` for All, channel and custom tags; `created_at` then date for manual; `ready_at` for ready video or audio.
 - `GET /api/feed/cards?...` and the initial feed/channel pager use `loadFeedPage` in `src/catalog/feed.ts`. Both return 42 cards per full page, exclude marked Shorts, and prioritize channel over tag. Only the authenticated All page applies `showPolitics = false`. Guest API requests for `ready` or `manual` use the public All feed. The shared card projection omits `youtubeId` and `chapters`; single-video reads include both for server use and the player receives chapters.
 - `POST /api/channel` saves a new channel, its tags and its initial `crawl_channel` jobs in one SQLite transaction. The root crawl is queued first; only an explicit `/streams` URL adds a second crawl. A failed write rolls back the entire addition so the same request can be retried. An existing channel returns `exists` without changing tags or jobs.
 - `POST /api/channel/rss-enabled` stores whether the worker should include a channel in periodic RSS polling. Initial explicit channel crawling is unaffected.

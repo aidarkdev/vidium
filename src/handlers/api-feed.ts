@@ -11,7 +11,7 @@ import {
   readJsonObject,
   requireSessionApi,
 } from '../lib/http.ts';
-import { getNewVideosSince, loadFeedPage } from '../catalog/feed.ts';
+import { loadFeedPage } from '../catalog/feed.ts';
 import { getGuestVisibleVideo } from '../lib/guest-access.ts';
 import { isValidUid } from '../lib/validation.ts';
 import { getVideoByUid } from '../catalog/video.ts';
@@ -66,18 +66,6 @@ export function handleStatus(req: IncomingMessage, res: ServerResponse): void {
   }
 
   json(res, 200, result);
-}
-
-export function handleSince(req: IncomingMessage, res: ServerResponse): void {
-  if (!requireSessionApi(req, res)) return;
-
-  const q = getQuery(req);
-  const ts = parseInt(q.t ?? '0', 10);
-  const sinceIso = new Date(Number.isFinite(ts) ? ts : 0).toISOString();
-  const tag = (q.tag ?? '').trim();
-  const channelId = Number.parseInt(q.channelId ?? '', 10);
-
-  json(res, 200, getNewVideosSince(sinceIso, Number.isInteger(channelId) ? channelId : 0, tag));
 }
 
 export function handleFeedCards(req: IncomingMessage, res: ServerResponse): void {

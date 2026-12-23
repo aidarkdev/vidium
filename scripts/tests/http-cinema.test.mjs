@@ -170,7 +170,6 @@ test('cinema remains absent from legacy endpoints and feeds for every role', asy
       '/feed/manual',
       '/feed/test',
       `/api/status?ids=${movie.uid}`,
-      '/api/since?since=2000-01-01',
       '/api/feed/cards?tag=all',
       '/api/feed/cards?tag=ready',
       '/api/feed/cards?tag=manual',
