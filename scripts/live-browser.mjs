@@ -1,4 +1,4 @@
-// Stage 01: shared synthetic fMP4 stream in Chrome.
+// Local stages 01/02. For real media, pipe fragmented MP4 to stdin.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -7,6 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 
 const seconds = Number(process.argv[2] ?? 120);
+const height = Number(process.argv[3] ?? 0);
+assert([0, 144, 240, 360, 480].includes(height));
 assert(Number.isInteger(seconds) && seconds >= 10, 'Expected at least 10 seconds per mode');
 const executablePath = [
   process.env.VIDIUM_CHROMIUM_PATH,
@@ -48,6 +50,17 @@ async function stream(stdout) {
         init = pair;
         continue;
       }
+      if (height) {
+        // FFmpeg maps video first and writes version 1 tfdt at 90 kHz.
+        const offset = pair.indexOf('tfdt');
+        assert(offset > 0 && pair[offset + 4] === 1);
+        console.log(
+          'fragment',
+          sequence + 1,
+          Math.round(performance.now()),
+          Number(pair.readBigUInt64BE(offset + 8)) / 90000,
+        );
+      }
       recent.push(pair);
       sequence++;
       if (recent.length > 5) recent.shift();
@@ -77,7 +90,7 @@ const server = createServer((req, res) => {
 });
 
 // Executed inside each isolated page. Detect rising edges of the two markers.
-function instrument(count) {
+function instrument({ count, synthetic }) {
   const video = document.querySelector('video');
   const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   const stats = { startupMs: null, waiting: 0, stalls: 0, errors: [], tones: 0, avMs: [] };
@@ -106,8 +119,8 @@ function instrument(count) {
     let tone;
     function measure() {
       const now = performance.now();
-      canvas.drawImage(video, 0, 0);
-      const white = canvas.getImageData(8, 8, 1, 1).data[0] > 180;
+      if (synthetic) canvas.drawImage(video, 0, 0);
+      const white = synthetic && canvas.getImageData(8, 8, 1, 1).data[0] > 180;
       analyser.getFloatTimeDomainData(samples);
       const sound = samples.some((value) => Math.abs(value) > 0.04);
       if (white && !bright) flash = now;
@@ -139,7 +152,7 @@ const sample = (page) => page.evaluate(() => window.sample());
 async function join(browser, count) {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  await page.evaluate(instrument, count);
+  await page.evaluate(instrument, { count, synthetic: !height });
   await page.click('button');
   await page.waitForFunction(
     () => window.sample().errors.length || window.sample().startupMs !== null,
@@ -156,7 +169,7 @@ async function run(browser) {
   await ready.promise;
   const first = await join(browser, 5);
   await delay(12000, null, { ref: false });
-  for (const count of [1, 5]) {
+  for (const count of height ? [5, 5] : [1, 5]) {
     const before = await sample(first);
     const second = await join(browser, count);
     const pages = [first, second];
@@ -169,7 +182,7 @@ async function run(browser) {
       assert.equal(viewers.size, 2);
       for (const [i, stats] of current.entries()) {
         assert.deepEqual(stats.errors, []);
-        assert.equal(stats.height, 360);
+        assert.equal(stats.height, height || 360);
         assert(
           !stats.muted && stats.frames > previous[i].frames && stats.time > previous[i].time,
           JSON.stringify({ i, stats }),
@@ -183,7 +196,8 @@ async function run(browser) {
       const sorted = avMs.map(Math.abs).sort((a, b) => a - b);
       const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
       console.log({ ...stats, pairs: sorted.length, p95, max: sorted.at(-1) });
-      assert(sorted.length >= seconds * 0.8 && p95 <= 150, 'Check flash/tone sync');
+      if (height) assert(stats.tones > (i === 0 ? before.tones : 0), 'No audio signal');
+      else assert(sorted.length >= seconds * 0.8 && p95 <= 150, 'Check flash/tone sync');
     }
     assert.equal(previous[0].stalls, before.stalls);
     await second.close();
@@ -202,51 +216,54 @@ const browser = await chromium.launch({
   handleSIGTERM: false,
 });
 console.log(browser.version(), { seconds });
-const ffmpeg = spawn(
-  'ffmpeg',
-  [
-    '-nostdin',
-    '-loglevel',
-    'error',
-    '-re',
-    '-f',
-    'lavfi',
-    '-i',
-    "testsrc2=s=640x360:r=25,drawbox=w=32:h=32:c=white:t=fill:enable='lt(mod(n,25),5)',drawbox=w=32:h=32:c=black:t=fill:enable='gte(mod(n,25),5)'",
-    '-f',
-    'lavfi',
-    '-i',
-    "sine=f=880:r=48000,volume=0:enable='gte(mod(t,1),0.2)'",
-    '-c:v',
-    'libx264',
-    '-preset',
-    'ultrafast',
-    '-tune',
-    'zerolatency',
-    '-g',
-    '25',
-    '-sc_threshold',
-    '0',
-    '-c:a',
-    'aac',
-    '-movflags',
-    '+empty_moov+frag_keyframe+default_base_moof',
-    '-f',
-    'mp4',
-    'pipe:1',
-  ],
-  { stdio: ['ignore', 'pipe', 'inherit'] },
-);
+const ffmpeg = height
+  ? null
+  : spawn(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-loglevel',
+        'error',
+        '-re',
+        '-f',
+        'lavfi',
+        '-i',
+        "testsrc2=s=640x360:r=25,drawbox=w=32:h=32:c=white:t=fill:enable='lt(mod(n,25),5)',drawbox=w=32:h=32:c=black:t=fill:enable='gte(mod(n,25),5)'",
+        '-f',
+        'lavfi',
+        '-i',
+        "sine=f=880:r=48000,volume=0:enable='gte(mod(t,1),0.2)'",
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'zerolatency',
+        '-g',
+        '25',
+        '-sc_threshold',
+        '0',
+        '-c:a',
+        'aac',
+        '-movflags',
+        '+empty_moov+frag_keyframe+default_base_moof',
+        '-f',
+        'mp4',
+        'pipe:1',
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
 const stop = Promise.withResolvers();
 for (const signal of ['SIGINT', 'SIGTERM'])
   process.once(signal, () => stop.reject(new Error(signal)));
-ffmpeg.once('error', stop.reject);
+ffmpeg?.once('error', stop.reject);
 try {
   server.listen(0, '127.0.0.1');
-  await Promise.race([stream(ffmpeg.stdout), run(browser), stop.promise]);
+  await Promise.race([stream(ffmpeg?.stdout ?? process.stdin), run(browser), stop.promise]);
 } finally {
   server.close();
   server.closeAllConnections();
-  ffmpeg.kill();
+  ffmpeg?.kill();
+  if (height) process.stdin.destroy();
   await browser.close();
 }
