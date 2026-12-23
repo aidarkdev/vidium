@@ -27,10 +27,11 @@ async function stream(stdout) {
   for await (const chunk of stdout) {
     const before = live.stats.sequence;
     live.push(chunk);
-    const { sequence, fragments, bytes } = live.stats;
+    const { sequence, bytes } = live.stats;
     if (height && sequence !== before)
       console.log('fragment', sequence, Math.round(performance.now()), bytes);
-    if (fragments >= 5) ready.resolve();
+    // Warm up for five produced fragments even when fewer fit in the window.
+    if (sequence >= 5 && live.canJoin) ready.resolve();
   }
   live.finish();
   throw new Error('FFmpeg stopped');
@@ -43,7 +44,8 @@ const server = createServer((req, res) => {
   }
   if (!['/1', '/5'].includes(req.url)) return res.writeHead(404).end();
   const count = live.join(res, Number(req.url.slice(1)));
-  if (!count) return res.writeHead(503).end();
+  if (count === null) return;
+  if (count === 0) return res.writeHead(503).end();
   const { sequence } = live.stats;
   console.log({ count, firstFragment: sequence - count + 1, sequence });
 });
@@ -125,7 +127,11 @@ async function join(browser, count) {
 }
 
 async function run(browser) {
-  await ready.promise;
+  const timeout = setTimeout(() => {
+    if (live.canJoin) ready.resolve();
+    else ready.reject(new Error('No safe fMP4 start within 60 seconds'));
+  }, 60000).unref();
+  await ready.promise.finally(() => clearTimeout(timeout));
   const first = await join(browser, 5);
   await delay(12000, null, { ref: false });
   for (const count of height ? [5, 5] : [1, 5]) {

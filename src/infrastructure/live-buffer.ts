@@ -114,6 +114,7 @@ export class LiveBuffer {
   #init: Buffer[] = [];
   #pending?: ReturnType<typeof fragmentInfo>;
   #scale = 0;
+  #lastEnd = 0n;
   #recent: Fragment[] = [];
   #bytes = 0;
   #viewers = new Set<ServerResponse>();
@@ -180,8 +181,8 @@ export class LiveBuffer {
     } else {
       const info = this.#pending;
       this.#pending = undefined;
-      const previous = this.#recent.at(-1);
-      check(!previous || info.start >= previous.end);
+      check(info.start >= this.#lastEnd);
+      this.#lastEnd = info.end;
       this.#recent.push({ ...info, mdat: box });
       this.#sequence++;
       for (const res of this.#viewers) this.#send(res, [info.moof, box]);
@@ -204,18 +205,21 @@ export class LiveBuffer {
     try {
       for (const box of boxes) {
         // Node's HTTP queue is the only queue. Allow for chunked framing.
-        if (res.destroyed || res.writableLength + box.length + 16 > QUEUE_LIMIT)
-          return this.#disconnect(res);
+        if (res.destroyed || res.writableLength + box.length + 16 > QUEUE_LIMIT) {
+          this.#disconnect(res);
+          return false;
+        }
         res.write(box);
       }
+      return !res.destroyed && this.#viewers.has(res);
     } catch {
       // A failed socket must not terminate the shared source.
       this.#disconnect(res);
+      return false;
     }
   }
 
-  // Return the number of complete fragments sent, or zero before a safe join.
-  join(res: ServerResponse, count = 5) {
+  #joinStart(count: number) {
     let start = -1;
     let bytes = this.#init.reduce((sum, box) => sum + box.length, 1024);
     for (let i = this.#recent.length - 1; i >= 0; i--) {
@@ -227,13 +231,25 @@ export class LiveBuffer {
         if (this.#recent.length - i >= count) break;
       }
     }
-    if (start < 0 || res.destroyed) return 0;
+    return start;
+  }
+
+  get canJoin() {
+    return this.#joinStart(1) >= 0;
+  }
+
+  // Zero leaves the response untouched. Null means the connection failed.
+  join(res: ServerResponse, count = 5) {
+    if (res.destroyed) return null;
+    const start = this.#joinStart(count);
+    if (start < 0) return 0;
     res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
     this.#viewers.add(res);
     res.once('close', () => this.#viewers.delete(res));
     res.once('error', () => this.#disconnect(res));
-    this.#send(res, [...this.#init, ...this.#recent.slice(start).flatMap((f) => [f.moof, f.mdat])]);
-    return this.#recent.length - start;
+    const initial = this.#recent.slice(start);
+    const sent = this.#send(res, [...this.#init, ...initial.flatMap((f) => [f.moof, f.mdat])]);
+    return sent ? initial.length : null;
   }
 
   finish() {

@@ -159,6 +159,50 @@ test('join backs up to a keyframe, refuses a lost keyframe and respects the 30-s
   live.close();
 });
 
+test('eight-second GOPs allow a safe start with fewer than five retained fragments', () => {
+  const live = new LiveBuffer();
+  live.push(init);
+  live.push(fragment(0, { key: false, duration: 8 }));
+  assert.equal(live.canJoin, false);
+  for (let i = 1; i < 5; i++) live.push(fragment(i * 8, { duration: 8 }));
+  assert.equal(live.stats.fragments, 3);
+  assert.equal(live.canJoin, true);
+  assert.equal(live.join(new Viewer()), 3);
+  live.close();
+  assert.equal(live.canJoin, false);
+});
+
+test('timestamp rollback after complete eviction never reaches the viewer', () => {
+  const live = new LiveBuffer();
+  live.push(init);
+  live.push(fragment(0));
+  const viewer = new Viewer();
+  live.join(viewer);
+  live.push(fragment(1, { duration: 31 }));
+  assert.equal(live.stats.fragments, 0);
+  assert.throws(() => live.push(fragment(0)), /fMP4/);
+  assert.equal(viewer.chunks.length, 6);
+  assert(viewer.destroyed);
+});
+
+test('failed initial writes and queue overflow are distinct from an unavailable start', () => {
+  const live = new LiveBuffer();
+  live.push(stream);
+  const broken = new Viewer();
+  broken.write = () => {
+    throw new Error('write failed');
+  };
+  const full = new Viewer();
+  full.writableLength = 4 * mib;
+  for (const viewer of [broken, full]) {
+    assert.equal(live.join(viewer), null);
+    assert(viewer.destroyed);
+    assert.equal(live.stats.viewers, 0);
+  }
+  assert.equal(live.join(new Viewer()), 3);
+  live.close();
+});
+
 test('reserve the entire incomplete box before reading data and evict by bytes', () => {
   const live = new LiveBuffer();
   live.push(init);
