@@ -240,17 +240,25 @@ export async function fetchChapters(
 
 export class LiveCheckCancelled extends Error {}
 
+const liveArgs = [
+  '--skip-download',
+  '--no-cache-dir',
+  '--retries',
+  '0',
+  '--extractor-retries',
+  '0',
+];
+
 async function inspectStreams(
   cookies: string | undefined,
   name: string,
   current: () => boolean,
   signal?: AbortSignal,
 ) {
-  const args = ['--skip-download', '--no-cache-dir', '--retries', '0', '--extractor-retries', '0'];
   const raw = await invoke(
     cookies,
     [
-      ...args,
+      ...liveArgs,
       '--flat-playlist',
       '--playlist-end',
       '20',
@@ -271,11 +279,14 @@ async function inspectStreams(
   }
   if (!urls.length) return '';
   if (!current()) throw new LiveCheckCancelled('live check expired');
+  return inspectVideos(cookies, urls, signal);
+}
 
+async function inspectVideos(cookies: string | undefined, urls: string[], signal?: AbortSignal) {
   const details = await invoke(
     cookies,
     [
-      ...args,
+      ...liveArgs,
       '--ignore-no-formats-error',
       '--no-playlist',
       '--abort-on-error',
@@ -304,7 +315,14 @@ export async function fetchLiveStream(channelUrl: string, current: () => boolean
 
 const live = createExecutor('live', config.DB_PATH, source);
 
-export async function resolveLiveStream(channelUrl: string, signal: AbortSignal) {
+export async function resolveLiveStream(channelUrl: string, signal: AbortSignal, id?: string) {
+  if (id) {
+    if (!isValidVideoId(id)) throw new Error('invalid stream');
+    const details = await live((cookies) =>
+      inspectVideos(cookies, [`https://www.youtube.com/watch?v=${id}`], signal),
+    );
+    return newestStream(details, id);
+  }
   const channel = parseChannelUrl(channelUrl);
   if (!channel) throw new Error('invalid channel');
   const details = await live((cookies) =>
@@ -315,9 +333,15 @@ export async function resolveLiveStream(channelUrl: string, signal: AbortSignal)
   return stream;
 }
 
-function newestStream(details: string) {
+function newestStream(details: string, expectedId?: string) {
   if (!details) return null;
   const videos = details.trim().split('\n').map(parseOutput);
+  if (expectedId) {
+    const video = videos[0];
+    if (video.id !== expectedId) throw new Error('unexpected stream');
+    if (video.live_status === 'was_live' || video.live_status === 'post_live') return null;
+    if (video.live_status !== 'is_live') throw new Error('unknown live status');
+  }
   const active = videos.filter((video) => video.live_status === 'is_live');
   if (!active.length) return null;
   if (

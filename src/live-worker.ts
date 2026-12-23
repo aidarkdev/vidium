@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import { createInterface } from 'node:readline';
+import timers from 'node:timers/promises';
 import { canSwitch } from './catalog/live.ts';
 import { MANUAL_CHANNEL_ID } from './catalog/manual-channel.ts';
 import { config } from './config.ts';
@@ -8,7 +9,9 @@ import { remuxSource, resolveSource } from './infrastructure/live-source.ts';
 import { db, immediate } from './lib/db.ts';
 import { acquireWorkerLock } from './queue/worker-lock.ts';
 
-const channel = db.prepare(`SELECT url, max_height FROM channels CROSS JOIN live_settings
+const channel = db.prepare(`SELECT url, max_height,
+  (SELECT youtube_id FROM channel_live_status WHERE channel_id = channels.id AND status = 'live') AS video
+  FROM channels CROSS JOIN live_settings
   WHERE channels.id = ? AND channels.id != ? AND live_enabled = 1`);
 const begin = db.prepare(`UPDATE live_state SET generation = generation + 1, channel_id = ?,
   status = 'starting', title = NULL, actual_height = NULL, player_active_at = NULL,
@@ -17,7 +20,14 @@ const activity = db.prepare(`SELECT player_active_at FROM live_state WHERE gener
   AND EXISTS (SELECT 1 FROM channels WHERE id = channel_id AND live_enabled = 1)`);
 const refresh = db.prepare('UPDATE live_state SET worker_fresh_until = ? WHERE generation = ?');
 const publish = db.prepare(`UPDATE live_state SET status = ?, title = ?, actual_height = ?,
-  worker_fresh_until = ? WHERE generation = ? AND status IN ('starting', 'live')`);
+  worker_fresh_until = ? WHERE generation = ? AND status IN ('starting', 'live', 'reconnecting')`);
+const reconnect = db.prepare(`UPDATE live_state SET generation = generation + 1,
+  status = 'reconnecting', actual_height = NULL, worker_fresh_until = ?
+  WHERE generation = ? RETURNING generation`);
+const offline = db.prepare(`INSERT INTO channel_live_status
+  (channel_id,status,check_started_at,checked_at) VALUES (?,'offline',?,?)
+  ON CONFLICT(channel_id) DO UPDATE SET status='offline', checked_at=excluded.checked_at,
+    youtube_id=NULL, title=NULL WHERE youtube_id IS NULL OR youtube_id=?`);
 const clear = db.prepare(`UPDATE live_state SET status = ?, channel_id = NULL, title = NULL,
   actual_height = NULL, player_active_at = NULL, worker_fresh_until = NULL WHERE generation = ?`);
 
@@ -27,6 +37,10 @@ interface Selection {
   limit: number;
   generation: number;
   accepted: number;
+  video?: string;
+  retries: number;
+  deadline: number;
+  stallAt?: number;
   controller: AbortController;
   buffer: LiveBuffer;
 }
@@ -42,47 +56,85 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
   let selected: Selection | undefined;
   let running: Promise<void> | undefined;
   let stopping = false;
+  let timeout: unknown;
   let complete: (status: 'idle' | 'error') => void;
   const done = new Promise<'idle' | 'error'>((resolve) => {
     complete = resolve;
   });
 
   function cancel() {
+    clearTimeout(timeout);
     selected?.buffer.close();
     selected?.controller.abort();
     selected = undefined;
   }
 
-  function stop(status: 'idle' | 'error' = 'idle') {
+  function armDeadline(item: Selection) {
+    timeout = setTimeout(() => {
+      if (selected === item) stop('error');
+    }, item.deadline - Date.now());
+  }
+
+  function stop(status: 'idle' | 'error' | 'ended' = 'idle') {
     if (stopping) return done;
     stopping = true;
     clearInterval(timer);
-    const generation = selected?.generation;
+    const item = selected;
     cancel();
     try {
-      if (generation !== undefined) clear.run(status, generation);
+      if (item)
+        immediate(() => {
+          if (clear.run(status, item.generation).changes && status === 'ended') {
+            const now = Date.now();
+            offline.run(item.id, now, now, item.video ?? null);
+          }
+        });
     } catch {
       status = 'error';
     }
     void Promise.resolve(running).then(() => {
       lock.close();
-      complete(status);
+      complete(status === 'error' ? 'error' : 'idle');
     });
     return done;
   }
 
   function current(item: Selection) {
     if (selected !== item) return false;
-    if (active(item)) return true;
-    stop();
+    if (!active(item)) stop();
+    else if (Date.now() >= item.deadline) stop('error');
+    else return true;
     return false;
+  }
+
+  function retry(item: Selection, reason: string) {
+    if (!current(item)) return;
+    console.warn(`live generation ${item.generation}: ${reason}`);
+    if (item.retries >= 4) return stop('error');
+    const now = Date.now();
+    const row = reconnect.get(now + 5000, item.generation);
+    if (!row) return stop();
+    cancel();
+    selected = {
+      ...item,
+      retries: item.retries + 1,
+      deadline: Math.min(item.deadline, now + 60_000),
+      generation: row.generation as number,
+      stallAt: undefined,
+      controller: new AbortController(),
+      buffer: new LiveBuffer(),
+    };
+    armDeadline(selected);
   }
 
   const timer = setInterval(() => {
     try {
       if (!selected) {
         if (Date.now() - started >= 60_000) stop();
-      } else if (current(selected)) refresh.run(Date.now() + 5000, selected.generation);
+      } else if (current(selected)) {
+        if (selected.stallAt && Date.now() >= selected.stallAt) retry(selected, 'stalled');
+        else refresh.run(Date.now() + 5000, selected.generation);
+      }
     } catch {
       stop('error');
     }
@@ -96,15 +148,41 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
       const { buffer, controller, generation } = item;
       try {
         if (!current(item)) return;
-        const source = await resolve(item.url, item.limit, controller.signal);
+        if (item.retries) {
+          await timers.setTimeout(3000 * 2 ** (item.retries - 1), undefined, {
+            signal: controller.signal,
+          });
+          if (!current(item)) continue;
+        }
+        const source = await resolve(item.url, item.limit, controller.signal, item.video);
         if (!current(item)) continue;
+        if (!source) {
+          stop('ended');
+          return;
+        }
+        item.video = source.id;
+        item.stallAt = Date.now() + 40_000;
         let ready = false;
+        let readyAt = 0;
+        let sequence = 0;
         await remux(source, controller.signal, (chunk) => {
           if (!current(item)) return;
           buffer.push(chunk);
           const canJoin = buffer.canJoin;
+          const completed = buffer.stats.sequence;
+          if (completed !== sequence) {
+            sequence = completed;
+            item.stallAt = Date.now() + 20_000;
+            // A brief burst followed by EOF must not replenish the retry budget.
+            if (ready && canJoin && Date.now() - readyAt >= 15_000) item.retries = 0;
+          }
           if (ready === canJoin) return;
           ready = canJoin;
+          if (ready) {
+            clearTimeout(timeout);
+            readyAt = Date.now();
+            item.deadline = Infinity;
+          }
           const status = ready ? 'live' : 'starting';
           const result = publish.run(
             status,
@@ -117,10 +195,17 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
         });
         if (selected === item) {
           buffer.finish();
-          stop();
+          retry(item, 'eof');
         }
-      } catch {
-        if (selected === item) stop('error');
+      } catch (error) {
+        if (selected !== item) continue;
+        const message = error instanceof Error ? error.message : '';
+        const reason = message.endsWith('proxy_connection_failed')
+          ? 'proxy'
+          : message === 'url_expired'
+            ? 'url_expired'
+            : 'interrupted';
+        retry(item, reason);
       }
     }
   }
@@ -139,6 +224,9 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
         id,
         generation,
         accepted,
+        video: typeof row.video === 'string' ? row.video : undefined,
+        retries: 0,
+        deadline: accepted + 60_000,
         url: row.url as string,
         limit: row.max_height as number,
         controller: new AbortController(),
@@ -151,7 +239,10 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
     } else {
       cancel();
       selected = next;
-      running ??= run();
+      armDeadline(next);
+      running ??= run().catch(() => {
+        stop('error');
+      });
     }
     return next.generation;
   }
