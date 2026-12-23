@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startHttpSocksProxy } from '../../src/infrastructure/http-socks-proxy.ts';
+import { LiveBuffer } from '../../src/infrastructure/live-buffer.ts';
 import { newest, remux, select } from '../live-source.mjs';
 
 async function listen(t, handler) {
@@ -232,7 +233,10 @@ test('HTTPS HLS over SOCKS', { timeout: 30000 }, async (t) => {
   };
   await t.test('both trusted inputs and segments produce fMP4', async () => {
     const stdout = await run('ok');
-    for (const box of ['moov', 'moof', 'mdat', 'avc1', 'mp4a']) assert(stdout.includes(box));
+    const buffer = new LiveBuffer();
+    buffer.push(stdout);
+    assert.equal(buffer.stats.fragments, 1);
+    buffer.finish();
     assert.deepEqual(paths.sort(), ['/a.m3u8', '/a.ts', '/v.m3u8', '/v.ts']);
   });
   await t.test('rejects untrusted segment after a trusted playlist', async () => {
