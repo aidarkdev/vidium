@@ -98,6 +98,8 @@ function createFakeDependencies(overrides = {}) {
   const dependencies = {
     readLimits: () => ({ media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 }),
     canStartYtdlp: () => true,
+    recoverLiveChecks() {},
+    startLiveCheck() {},
     setYtdlpLimit() {},
     drainYtdlp() {},
     mediaDir: temporaryDirectory,

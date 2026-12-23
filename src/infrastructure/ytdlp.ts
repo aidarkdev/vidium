@@ -8,7 +8,7 @@
 import { normalizeChapters } from '../catalog/chapters.ts';
 import type { VideoChapter, VideoEntry } from '../catalog/video-types.ts';
 import { config } from '../config.ts';
-import { isValidVideoId, parseDate } from '../lib/validation.ts';
+import { isValidVideoId, parseChannelUrl, parseDate } from '../lib/validation.ts';
 import { runProcess } from './process.ts';
 import { createRegistry, type MediaSlot } from './ytdlp-executor.ts';
 
@@ -37,6 +37,7 @@ const source = process.env.YTDLP_COOKIES ?? '';
 const registry = createRegistry(config.DB_PATH, source, !!config.YTDLP_PROXY);
 export const setYtdlpLimit = registry.setLimit;
 export const canStartYtdlp = registry.canStart;
+export const hasYtdlpCapacity = registry.hasCapacity;
 export const drainYtdlp = registry.drain;
 
 function baseArgs(cookies?: string): string[] {
@@ -97,10 +98,21 @@ function classifyStderr(tail: string): string {
   return 'unknown_error';
 }
 
+function invoke(
+  cookies: string | undefined,
+  args: string[],
+  limits: typeof download | typeof crawl,
+  onPartial?: (classification: string) => void,
+) {
+  return runProcess('yt-dlp', [...baseArgs(cookies), ...args], {
+    ...limits,
+    classifyStderr,
+    onPartial,
+  });
+}
+
 function run(slot: 'catalog' | MediaSlot, args: string[], limits: typeof download | typeof crawl) {
-  return registry.execute(slot, (cookies, onPartial) =>
-    runProcess('yt-dlp', [...baseArgs(cookies), ...args], { ...limits, classifyStderr, onPartial }),
-  );
+  return registry.execute(slot, (cookies, onPartial) => invoke(cookies, args, limits, onPartial));
 }
 
 function parseOutput(raw: string) {
@@ -222,6 +234,70 @@ export async function fetchChapters(
     metadata,
   );
   return parseChapters(parseOutput(raw));
+}
+
+async function inspectStreams(cookies: string | undefined, name: string, current: () => boolean) {
+  const args = ['--skip-download', '--no-cache-dir', '--retries', '0', '--extractor-retries', '0'];
+  const raw = await invoke(
+    cookies,
+    [
+      ...args,
+      '--flat-playlist',
+      '--playlist-end',
+      '20',
+      '--dump-single-json',
+      `https://www.youtube.com/@${encodeURIComponent(name)}/streams`,
+    ],
+    metadata,
+  );
+  const { entries } = parseOutput(raw);
+  if (!Array.isArray(entries) || entries.length > 20) throw new Error('invalid streams');
+  const urls: string[] = [];
+  for (const entry of entries) {
+    if (entry.live_status !== 'is_live') continue;
+    if (!isValidVideoId(entry.id)) throw new Error('invalid stream');
+    urls.push(`https://www.youtube.com/watch?v=${entry.id}`);
+  }
+  if (!urls.length) return '';
+  if (!current()) throw new Error('live check expired');
+
+  const details = await invoke(
+    cookies,
+    [
+      ...args,
+      '--ignore-no-formats-error',
+      '--no-playlist',
+      '--abort-on-error',
+      '--dump-json',
+      ...urls,
+    ],
+    metadata,
+  );
+  if (!details.trim() || details.trim().split('\n').length !== urls.length)
+    throw new Error('incomplete metadata');
+  return details;
+}
+
+/** One catalog permit bounds the whole check, including confirmation of live candidates. */
+export async function fetchLiveStream(channelUrl: string, current: () => boolean) {
+  const channel = parseChannelUrl(channelUrl);
+  if (!channel) throw new Error('invalid channel');
+  const details = await registry.execute('catalog', (cookies) =>
+    inspectStreams(cookies, channel.name, current),
+  );
+  if (!details) return null;
+  const videos = details.trim().split('\n').map(parseOutput);
+  const active = videos.filter((video) => video.live_status === 'is_live');
+  if (!active.length) return null;
+  if (
+    active.length > 1 &&
+    active.some((v) => !Number.isFinite(v.release_timestamp) || v.release_timestamp <= 0)
+  ) {
+    throw new Error('unknown_start_time');
+  }
+  const newest = active.sort((a, b) => b.release_timestamp - a.release_timestamp)[0];
+  if (!isValidVideoId(newest.id)) throw new Error('invalid stream');
+  return { youtubeId: newest.id, title: typeof newest.title === 'string' ? newest.title : '' };
 }
 
 /** Crawl a channel playlist (metadata only, no download). */

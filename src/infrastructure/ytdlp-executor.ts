@@ -260,6 +260,7 @@ export function createRegistry(dbPath: string, source: string, proxy = false) {
   }
   return {
     execute,
+    hasCapacity: () => canStart() && running.size < limit,
     canStart: () => canStart() && (!retryAt || running.size < limit),
     drain() {
       // The worker stops polling on shutdown. Finish already claimed steps.

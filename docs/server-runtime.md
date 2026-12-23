@@ -241,6 +241,7 @@ Invalid fields return 400 `invalid request` unless noted below.
 | `download`, `play` | Guest-visible or session | Public `uid`; `type` (download) or `kind` (play): `video` or `audio` |
 | `sidebar/mode` | Session | `mode`: `channels` or `tags` |
 | `feed/politics` | Session | **Exact** boolean `showPolitics` |
+| `live/heartbeat` | Session | **Exact** booleans `page` and `playing` |
 | `channel` | Admin | Channel `url` (`invalid channel URL …`); optional strings `tags`, `displayName` default to empty when omitted or null |
 | `video` | Admin | Video `url` (`invalid YouTube video URL`) |
 | `channel/display-name`, `channel/tags` | Admin | Integer `channelId` > 1 and string `displayName` or `tags`, respectively |
@@ -266,6 +267,28 @@ Examples:
 - `POST /api/channel` saves a new channel, its tags and its initial `crawl_channel` jobs in one SQLite transaction. The root crawl is queued first; only an explicit `/streams` URL adds a second crawl. A failed write rolls back the entire addition so the same request can be retried. An existing channel returns `exists` without changing tags or jobs.
 - `POST /api/channel/rss-enabled` stores whether the worker should include a channel in periodic RSS polling. Initial explicit channel crawling is unaffected.
 - `POST /api/admin/shorts-cleaner` accepts only `{ "enabled": true|false }` from an admin with same-origin CSRF validation. The global checkbox on `/admin` controls an independent, default-off worker cleaner; it does not change mixed channel RSS discovery or restore previously hidden videos.
+
+## Live channel discovery
+
+`POST /api/live/heartbeat` checks the session and standard Origin guard. Each
+true flag refreshes its own shared timestamp in `live_state`; false leaves it
+unchanged. Returns `{"ok":true}`. No player process starts. Send every 15 seconds
+while visible with `page: true`, independently of `playing`.
+
+`GET /api/live/channels` requires a session and returns uncached `{ok, channels}`.
+Each enabled channel has `id`, `name`, `status` (`unknown`, `checking`, `live`,
+`offline`, `error`), nullable `title` and nullable `checkedAt` (last result in
+Unix milliseconds). Reading the list never refreshes activity.
+
+The catalog consumer alternates ordinary jobs with single channel checks while
+page activity is less than 60 seconds old. Discovery creates no queue rows.
+With a free yt-dlp permit it selects unchecked channels first, then the oldest
+result at least 60 seconds old. The catalog executor holds one permit for the
+flat `/streams` listing and optional confirmation of active candidates, each
+bounded by the metadata timeout. Before confirmation it checks activity and
+ownership again. A disabled channel loses its cache row; late writes require
+the original check. After five minutes the API reports abandoned checks as
+errors. Startup recovers interrupted checks under the worker lock.
 
 ## Queue scheduling
 

@@ -38,6 +38,7 @@ import {
   handleStatus,
   handleFeedCards,
 } from './handlers/api-feed.ts';
+import { handleLiveChannels, handleLiveHeartbeat } from './handlers/api-live.ts';
 import {
   handleAddChannel,
   handleSetChannelDisplayName,
@@ -175,6 +176,16 @@ const routes: RouteConfig[] = [
   },
 
   // API
+  {
+    method: 'get',
+    path: '/api/live/channels',
+    handler: handleLiveChannels,
+  },
+  {
+    method: 'post',
+    path: '/api/live/heartbeat',
+    handler: handleLiveHeartbeat,
+  },
   {
     method: 'post',
     path: '/api/feed/politics',
