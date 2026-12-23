@@ -1,10 +1,11 @@
-// Local stages 01/02. For real media, pipe fragmented MP4 to stdin.
+// Local stages 01/02/06. For real media, pipe fragmented MP4 to stdin.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import { LiveBuffer } from '../src/infrastructure/live-buffer.ts';
 
 const seconds = Number(process.argv[2] ?? 120);
 const height = Number(process.argv[3] ?? 0);
@@ -19,58 +20,19 @@ const executablePath = [
 ].find((path) => path && existsSync(path));
 assert(executablePath, 'Set VIDIUM_CHROMIUM_PATH to a system browser');
 
-const viewers = new Set();
-const recent = [];
-let init;
-let sequence = 0;
+const live = new LiveBuffer();
 const ready = Promise.withResolvers();
 
-// Only the 32-bit top-level boxes produced by the fixed FFmpeg command below.
 async function stream(stdout) {
-  let pending = Buffer.alloc(0);
-  let header;
   for await (const chunk of stdout) {
-    pending = Buffer.concat([pending, chunk]);
-    while (pending.length >= 8) {
-      const size = pending.readUInt32BE();
-      assert(size >= 8 && size <= 4 * 1024 * 1024);
-      if (pending.length < size) break;
-      const box = pending.subarray(0, size);
-      pending = pending.subarray(size);
-      const type = box.toString('ascii', 4, 8);
-      const expected = init ? ['moof', 'mdat'] : ['ftyp', 'moov'];
-      assert.equal(type, expected[header ? 1 : 0]);
-      if (!header) {
-        header = box;
-        continue;
-      }
-      const pair = Buffer.concat([header, box]);
-      header = undefined;
-      if (!init) {
-        init = pair;
-        continue;
-      }
-      if (height) {
-        // FFmpeg maps video first and writes version 1 tfdt at 90 kHz.
-        const offset = pair.indexOf('tfdt');
-        assert(offset > 0 && pair[offset + 4] === 1);
-        console.log(
-          'fragment',
-          sequence + 1,
-          Math.round(performance.now()),
-          Number(pair.readBigUInt64BE(offset + 8)) / 90000,
-        );
-      }
-      recent.push(pair);
-      sequence++;
-      if (recent.length > 5) recent.shift();
-      if (recent.length === 5) ready.resolve();
-      for (const res of viewers) {
-        if (res.writableNeedDrain) res.destroy();
-        else res.write(pair);
-      }
-    }
+    const before = live.stats.sequence;
+    live.push(chunk);
+    const { sequence, fragments, bytes } = live.stats;
+    if (height && sequence !== before)
+      console.log('fragment', sequence, Math.round(performance.now()), bytes);
+    if (fragments >= 5) ready.resolve();
   }
+  live.finish();
   throw new Error('FFmpeg stopped');
 }
 
@@ -79,14 +41,11 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html' });
     return res.end('<button>Play</button><video playsinline></video>');
   }
-  if (!['/1', '/5'].includes(req.url) || recent.length < 5) return res.writeHead(404).end();
-  const count = Number(req.url.slice(1));
+  if (!['/1', '/5'].includes(req.url)) return res.writeHead(404).end();
+  const count = live.join(res, Number(req.url.slice(1)));
+  if (!count) return res.writeHead(503).end();
+  const { sequence } = live.stats;
   console.log({ count, firstFragment: sequence - count + 1, sequence });
-  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
-  res.write(init);
-  for (const fragment of recent.slice(-count)) res.write(fragment);
-  viewers.add(res);
-  res.once('close', () => viewers.delete(res));
 });
 
 // Executed inside each isolated page. Detect rising edges of the two markers.
@@ -179,7 +138,7 @@ async function run(browser) {
       await delay(Math.min(5, seconds - elapsed) * 1000, null, { ref: false });
       const current = await Promise.all(pages.map(sample));
       maxGap = Math.max(maxGap, Math.abs(current[0].time - current[1].time));
-      assert.equal(viewers.size, 2);
+      assert.equal(live.stats.viewers, 2);
       for (const [i, stats] of current.entries()) {
         assert.deepEqual(stats.errors, []);
         assert.equal(stats.stalls, i === 0 ? before.stalls : 0, `Viewer ${i + 1} stalled`);
@@ -202,7 +161,7 @@ async function run(browser) {
     }
     await second.close();
     await delay(2000, null, { ref: false });
-    assert.equal(viewers.size, 1);
+    assert.equal(live.stats.viewers, 1);
     const after = await sample(first);
     assert(after.frames > previous[0].frames);
     assert.equal(after.stalls, before.stalls);
@@ -246,7 +205,7 @@ const ffmpeg = height
         '-c:a',
         'aac',
         '-movflags',
-        '+empty_moov+frag_keyframe+default_base_moof',
+        '+empty_moov+frag_keyframe+default_base_moof+skip_trailer',
         '-f',
         'mp4',
         'pipe:1',
@@ -261,6 +220,7 @@ try {
   server.listen(0, '127.0.0.1');
   await Promise.race([stream(ffmpeg?.stdout ?? process.stdin), run(browser), stop.promise]);
 } finally {
+  live.close();
   server.close();
   server.closeAllConnections();
   ffmpeg?.kill();

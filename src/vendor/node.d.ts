@@ -52,8 +52,12 @@ declare class Buffer {
   static from(data: number[]): Buffer;
   static from(data: string, encoding?: string): Buffer;
   static from(data: Buffer | ArrayBuffer): Buffer;
-  subarray(start: number): Buffer;
-  toString(encoding?: string): string;
+  static alloc(size: number): Buffer;
+  copy(target: Buffer, targetStart: number, sourceStart: number, sourceEnd: number): number;
+  readUInt32BE(offset?: number): number;
+  readBigUInt64BE(offset?: number): bigint;
+  subarray(start: number, end?: number): Buffer;
+  toString(encoding?: string, start?: number, end?: number): string;
   length: number;
 }
 
@@ -273,6 +277,9 @@ declare module 'node:http' {
   }
 
   interface ServerResponse {
+    readonly writableLength: number;
+    once(event: 'close' | 'error', listener: () => void): this;
+    destroy(): this;
     readonly destroyed: boolean;
     headersSent: boolean;
     statusCode: number;
