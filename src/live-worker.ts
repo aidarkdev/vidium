@@ -15,8 +15,8 @@ const begin = db.prepare(`UPDATE live_state SET generation = generation + 1, cha
 const activity = db.prepare(`SELECT player_active_at FROM live_state WHERE generation = ?
   AND EXISTS (SELECT 1 FROM channels WHERE id = channel_id AND live_enabled = 1)`);
 const refresh = db.prepare('UPDATE live_state SET worker_fresh_until = ? WHERE generation = ?');
-const publish = db.prepare(`UPDATE live_state SET status = 'live', title = ?, actual_height = ?,
-  worker_fresh_until = ? WHERE generation = ? AND status = 'starting'`);
+const publish = db.prepare(`UPDATE live_state SET status = ?, title = ?, actual_height = ?,
+  worker_fresh_until = ? WHERE generation = ? AND status IN ('starting', 'live')`);
 const clear = db.prepare(`UPDATE live_state SET status = ?, channel_id = NULL, title = NULL,
   actual_height = NULL, player_active_at = NULL, worker_fresh_until = NULL WHERE generation = ?`);
 
@@ -28,6 +28,11 @@ interface Selection {
   accepted: number;
   controller: AbortController;
   buffer: LiveBuffer;
+}
+
+function active(item: Selection) {
+  const row = activity.get(item.generation);
+  return !!row && Date.now() - Math.max(item.accepted, Number(row.player_active_at)) < 60_000;
 }
 
 export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
@@ -67,12 +72,9 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
 
   function current(item: Selection) {
     if (selected !== item) return false;
-    const row = activity.get(item.generation);
-    if (!row || Date.now() - Math.max(item.accepted, Number(row.player_active_at)) >= 60_000) {
-      stop();
-      return false;
-    }
-    return true;
+    if (active(item)) return true;
+    stop();
+    return false;
   }
 
   const timer = setInterval(() => {
@@ -99,11 +101,18 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
         await remux(source, controller.signal, (chunk) => {
           if (!current(item)) return;
           buffer.push(chunk);
-          if (!ready && buffer.canJoin) {
-            ready = !!publish.run(source.title, source.height, Date.now() + 5000, generation)
-              .changes;
-            if (!ready) stop();
-          }
+          const canJoin = buffer.canJoin;
+          if (ready === canJoin) return;
+          ready = canJoin;
+          const status = ready ? 'live' : 'starting';
+          const result = publish.run(
+            status,
+            source.title,
+            source.height,
+            Date.now() + 5000,
+            generation,
+          );
+          if (!result.changes) stop();
         });
         if (selected === item) {
           buffer.finish();
@@ -120,7 +129,7 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
     const next = immediate(() => {
       const row = channel.get(id, MANUAL_CHANNEL_ID);
       if (!row) return null;
-      if (selected?.id === id && activity.get(selected.generation)) return selected;
+      if (selected?.id === id && active(selected)) return selected;
       const accepted = Date.now();
       const generation = begin.get(id, accepted + 5000)?.generation as number;
       return {

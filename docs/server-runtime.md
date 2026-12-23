@@ -425,7 +425,10 @@ until both workers have observed it. Stop both workers before removing jars.
 
 Each accepted change increments `live_state.generation` in SQLite and samples
 the saved height limit. `starting` becomes `live` once the buffer can serve a
-keyframe. The worker checks ownership on data and every second, refreshing
+keyframe. If the buffer loses its last usable keyframe the status returns to
+`starting` until viewers can join again. Existing viewers stay connected.
+Repeat selections reuse the generation only while its activity window is open.
+The worker checks ownership on data and every second, refreshing
 `worker_fresh_until` for five seconds. A switch closes viewers immediately
 and waits for child cleanup before starting the latest selection. The grace
 period is 60 seconds from acceptance or the last playback heartbeat. Page

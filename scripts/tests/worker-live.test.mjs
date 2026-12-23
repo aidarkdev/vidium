@@ -7,6 +7,7 @@ import test from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 import { acquireWorkerLock } from '../../src/queue/worker-lock.ts';
 import { createHttpHarness } from './http-test-helpers.mjs';
+import { fragment } from './live-fragment.mjs';
 
 const video = execFileSync('ffmpeg', [
   '-v',
@@ -179,6 +180,51 @@ test('60 seconds from acceptance or playback heartbeat, independent of page acti
     assert.equal(state().worker_fresh_until, null);
     assert.ok(state().page_active_at);
   }
+});
+
+test('repeat selection checks expiry before the next timer tick', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  const { worker, runs } = fixture(t);
+  const first = worker.select(a);
+  await setImmediate();
+  runs[0].push(video);
+  t.mock.timers.setTime(110000);
+  recordLiveActivity(false, true);
+  t.mock.timers.setTime(169999);
+  assert.equal(worker.select(a), first);
+  t.mock.timers.setTime(170000);
+  const next = worker.select(a);
+  assert.ok(next > first);
+  assert.ok(runs[0].signal.aborted);
+  assert.equal(worker.join(first, viewer()), 0);
+  runs[0].exit.resolve();
+  await setImmediate();
+  runs[1].push(video);
+  assert.ok(worker.join(next, viewer()) > 0);
+});
+
+test('live status follows keyframe loss and recovery without interrupting viewers', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  const { worker, runs } = fixture(t);
+  const gen = worker.select(a);
+  await setImmediate();
+  const { push } = runs[0];
+  push(video.subarray(0, video.indexOf('moof') - 4));
+  push(fragment(0));
+  const connected = viewer();
+  assert.equal(worker.join(gen, connected), 1);
+  assert.equal(state().status, 'live');
+  push(fragment(30, { key: false }));
+  assert.equal(state().status, 'starting');
+  t.mock.timers.tick(6000);
+  assert.equal(state().status, 'starting');
+  assert.ok(state().worker_fresh_until > Date.now());
+  assert.equal(worker.join(gen, viewer()), 0);
+  push(fragment(31));
+  assert.equal(state().status, 'live');
+  assert.equal(state().generation, gen);
+  assert.equal(worker.join(gen, viewer()), 1);
+  assert.ok(!connected.destroyed);
 });
 
 test('truncated EOF releases ownership without retry', async (t) => {
