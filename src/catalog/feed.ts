@@ -78,29 +78,3 @@ export function loadFeedPage(mode: ViewerMode, query: FeedQuery) {
   if (mode === 'user' && query.showPolitics === false) return read(userPages.withoutPolitics);
   return read(pages.all);
 }
-
-const since = {
-  all: db.prepare(`${allRows} WHERE v.created_at > ? AND ${visible} ORDER BY ${byDate} LIMIT 50`),
-  channel: db.prepare(
-    `${allRows} WHERE v.created_at > ? AND v.channel_id = ? AND ${visible} ORDER BY ${byDate} LIMIT 50`,
-  ),
-  tag: db.prepare(
-    `${taggedRows} WHERE v.created_at > ? AND ct.tag = ? AND ${visible} ORDER BY ${byDate} LIMIT 50`,
-  ),
-  manual: db.prepare(
-    `${allRows} WHERE v.created_at > ? AND ${manual} ORDER BY ${byCreation} LIMIT 50`,
-  ),
-  ready: db.prepare(`${allRows} WHERE ${ready} AND v.ready_at > ? ORDER BY ${byReady} LIMIT 50`),
-};
-
-export function getNewVideosSince(
-  timestamp: string,
-  channelId = 0,
-  tag = FEED_TAG_ALL,
-): PublicVideoRow[] {
-  if (channelId > 0) return since.channel.all(timestamp, channelId) as PublicVideoRow[];
-  if (tag === FEED_TAG_READY) return since.ready.all(timestamp) as PublicVideoRow[];
-  if (tag === FEED_TAG_MANUAL) return since.manual.all(timestamp) as PublicVideoRow[];
-  if (tag && tag !== FEED_TAG_ALL) return since.tag.all(timestamp, tag) as PublicVideoRow[];
-  return since.all.all(timestamp) as PublicVideoRow[];
-}

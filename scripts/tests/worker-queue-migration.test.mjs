@@ -50,22 +50,25 @@ test('jobs upgrade preserves history, deleted high IDs, indexes and subsequent w
   assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
 });
 
-test('8.2 sequential index is replaced once to cover metadata claims', (t) => {
+test('upgrade removes the 8.2 partial index without replacing other indexes or jobs', (t) => {
   const db = legacy(t);
   initializeJobs(db);
-  db.exec(`DROP INDEX idx_jobs_sequential;
+  const indexes = db.prepare(
+    "SELECT * FROM sqlite_schema WHERE tbl_name='jobs' AND type='index' ORDER BY name",
+  );
+  const before = indexes.all();
+  db.exec(`
     CREATE INDEX idx_jobs_sequential ON jobs(status,priority DESC,created_at,id)
     WHERE status='pending' AND type != 'fetch_metadata';
     INSERT INTO jobs(type,priority) VALUES ('fetch_metadata',10);`);
+  const jobs = db.prepare('SELECT * FROM jobs ORDER BY id');
+  const rows = jobs.all();
   initializeJobs(db);
-  const first = db
-    .prepare(`SELECT type FROM jobs INDEXED BY idx_jobs_sequential
-    WHERE status='pending' ORDER BY priority DESC,created_at,id LIMIT 1`)
-    .get();
-  assert.equal(first.type, 'fetch_metadata');
   const version = db.prepare('PRAGMA schema_version').get();
   initializeJobs(db);
   assert.deepEqual(db.prepare('PRAGMA schema_version').get(), version);
+  assert.deepEqual(indexes.all(), before);
+  assert.deepEqual(jobs.all(), rows);
 });
 
 test('jobs upgrade keeps AUTOINCREMENT even after all jobs were removed', (t) => {

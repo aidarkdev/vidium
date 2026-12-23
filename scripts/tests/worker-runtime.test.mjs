@@ -384,9 +384,10 @@ test('late downloads of old Shorts are discarded without blocking a crawl or nor
   assert.deepEqual(fake.calls.downloadVideo, []);
   assert.deepEqual(fake.calls.downloadAudio, []);
   assert.deepEqual(fake.calls.fetch, []);
-  const normal = queue.take();
+  const media = queue.createTake('media');
+  const normal = media();
   queue.fail(normal.id, 'temporary');
-  assert.equal(queue.take().id, normal.id);
+  assert.equal(media().id, normal.id);
 });
 
 test('Shorts cleanup waits for an active download even if its job row is missing', async (t) => {
@@ -850,7 +851,7 @@ test('disk pressure protects running and resumable files and evicts orphaned wor
   // Simulate out-of-band row loss to exercise the in-memory guard alone.
   db.prepare('DELETE FROM jobs WHERE id=?').run(job.id);
   queue.enqueue('download_video', { youtubeId: 'active00002' });
-  queue.take();
+  queue.createTake('media')();
   queue.enqueue('download_video', { youtubeId: 'queued00001' });
   for (const name of [
     'active00001.m4a',

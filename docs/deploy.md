@@ -228,11 +228,21 @@ have disabled delete buttons in `/admin`. For rollback deploy the previous check
 code and matching assets together with both services stopped. Corrected stale
 statuses persist; rolling back code does not restore deleted files or jobs.
 
+## Retiring sequential claims
+
+The stage 9 rollback window has closed. On the first start of either service,
+SQLite drops `idx_jobs_sequential` under the queue schema lock. No job rows
+or saved limits change. After restart, check `PRAGMA index_list(jobs)` against
+the [five working indexes](server-runtime.md#queue-scheduling).
+For rollback stop traffic and both services, wait for child processes to exit,
+then restore the preceding stage 9 code and matching assets. Its bootstrap
+recreates the index; allow space and startup time for that build. Start one
+worker and the server. Keep the current database, cookie jars and lock file.
+
 ## Live download limits (stage 9)
 
 Use the full release with matching static assets and one worker. The idempotent
-bootstrap adds only `worker_limits` (one optional STRICT row); existing jobs,
-payloads and indexes remain compatible with stage 8. No unit, nginx or `.env`
+stage 9 bootstrap added only `worker_limits` (one optional STRICT row). No unit, nginx or `.env`
 changes are needed. Start at **1/1/2** on the small host. In `/admin` check
 **Concurrent downloads** and refresh the status to see processing job counts.
 See [queue scheduling](server-runtime.md#queue-scheduling) for ranges, the
@@ -245,13 +255,15 @@ Changing capacity never deletes cookie copies. Preserve `catalog`, `media-1`,
 [seed procedure](#isolated-yt-dlp-cookies-stage-84); a dormant slot can donate
 a verified current-generation jar. Never edit a live jar.
 
-**Rollback to stage 8:** stop incoming requests, stop the worker gracefully and
+**Historical rollback to stage 8:** stop incoming requests, stop the worker gracefully and
 stop the server. Verify that no child processes remain, including detached
 yt-dlp and FFmpeg groups. Keep `KillMode=mixed`, `TimeoutStopSec=30min` and the
 `.worker-lock` file. Back up a consistent SQLite snapshot, the seed and the
 entire private cookie directory with checksums and permissions. Restore matching
 stage 8 code and static assets. Start one worker, then the server, and check queue
-and UI. Stage 8 ignores saved limits and **may resume paused groups**. Retain
+and UI. The stage 8 → 9 → 8 → 9 rehearsal confirmed that stage 8 ignores saved
+pauses and can process a pending retry. Stage 9 sees both the completion and
+the original pause on return. Retain
 the new table and extra jars for a later upgrade. Restoring an older DB loses
 subsequent writes; do so only after explicitly accounting for that data loss.
 
@@ -316,8 +328,7 @@ Use a full checked deploy, including matching browser assets. Before upgrading,
 pause incoming requests, stop `vidium-server` and `vidium-worker`, verify both are
 stopped, and save the deployed revision, a consistent SQLite backup (including any
 WAL contents) and the configured cookies file. The worker uses the existing
-`YTDLP_COOKIES` path. No new settings or units are needed. Startup replaces the
-old partial `idx_jobs_sequential` once to include metadata. The deploy script
+`YTDLP_COOKIES` path. No new settings or units are needed. The deploy script
 restarts the worker first and waits up to 30 seconds for `worker started` from
 that systemd invocation in the journal before restarting the server. If this
 fails, keep traffic paused and inspect the worker unit and its journal.
@@ -329,7 +340,7 @@ verify the card. Repeating the URL should report `exists`. Resume traffic.
 For rollback stop new submissions and drain metadata jobs with the current worker.
 Stop both services and verify `SELECT count(*) FROM jobs WHERE type='fetch_metadata'
 AND status IN ('pending','processing')` is zero before starting 8.2. That worker
-excludes metadata; completed history can stay. The broader index is compatible.
+excludes metadata; completed history can stay.
 Restore matching code and assets together. For an exact rollback or if jobs cannot
 drain, restore the stopped database and cookies backup from before the upgrade,
 without newer WAL/SHM files. This loses subsequent changes.

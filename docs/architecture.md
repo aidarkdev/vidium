@@ -47,9 +47,8 @@ builds the physical filename and `mediaRedirect` builds that URI. See
   prepare statements. Set test paths **before** importing them. For standalone
   data contracts use `catalog/video-types.ts`, `catalog/manual-channel.ts`,
   `catalog/chapters.ts` and `queue/types.ts` (`http-catalog`).
-- `queue/repository.ts` also exports `take` for sequential claims in
-  `worker-queue` and `worker-runtime`. Production consumers use `createTake`
-  per group. The server and worker start listening or scheduling only under
+- `queue/consumer.ts` calls `createTake` in `queue/repository.ts` once per
+  group. The server and worker start listening or scheduling only under
   `import.meta.main`.
 
 ## Four paths through the code
@@ -127,17 +126,15 @@ using `cardHtml` from `parts/feed-card-pager/template.js`. **DOM updates belong 
 [baked state](server-bakers.md). **Check:** `http-download-feed`,
 `http-html-media`, `frontend-browser` (history and targeted updates).
 
-**Product decision:** Should the session-only `/api/since` apply the politics
-preference to All? Today `getNewVideosSince` ignores it. Ready uses `ready_at`;
-other filters use `created_at`. Changing visibility or the timestamp used for
-incremental results needs an explicit decision. See [API behavior](server-runtime.md#api-request-flow).
+See [feed ordering and API behavior](server-runtime.md#api-request-flow)
+and [open tasks](tasks.md).
 
 ## Where to start a change
 
 | Change | Start in `src/` | What to verify |
 | --- | --- | --- |
 | Guest access | `lib/guest-access.ts`, `handlers/video.ts`, `catalog/feed.ts` | Hidden channels, status and direct media access: `http-html-media`, `http-download-feed` |
-| Feed filter | `catalog/feed-tags.ts`, `catalog/feed.ts`, `handlers/api-feed.ts` | Initial and paged results, counts, `/api/since`: `http-download-feed` |
+| Feed filter | `catalog/feed-tags.ts`, `catalog/feed.ts`, `handlers/api-feed.ts` | Initial and paged results, counts, politics preference: `http-download-feed` |
 | Job type | `queue/types.ts`, `queue/schema.ts`, `queue/repository.ts`, `queue/dispatcher.ts` | Migration, claims, invalid payloads: `worker-queue-migration`, `worker-queue`, `worker-runtime` |
 | Worker limits | `handlers/admin/worker.ts`, `queue/limits.ts`, `queue/consumer.ts` | Validation, pause and resize: `http-authorization-admin`, `worker-runtime` |
 | File format | `storage/paths.ts`, `downloader/`, `infrastructure/ytdlp.ts`, `infrastructure/ffmpeg.ts` | Output, remux and redirects: `worker-downloader`, `audio-remux`, `http-html-media` |

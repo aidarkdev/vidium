@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { initializeJobs } from '../../src/queue/schema.ts';
 
 const temporaryDirectory = await mkdtemp(join(tmpdir(), 'vidium-worker-queue-test-'));
 
@@ -32,7 +33,6 @@ const {
   claimSql,
   activeJobSql,
   requestMedia,
-  take,
   complete,
   fail,
   resetStale,
@@ -118,16 +118,30 @@ test('group claims use the ordered partial indexes on a large mixed queue', () =
       .map((row) => row.detail)
       .join('\n');
   }
-  for (const group of ['catalog', 'media', 'thumbnail', 'sequential']) {
-    for (const normalOnly of [false, true]) {
-      const details = plan(claimSql(group, normalOnly));
-      assert.match(details, new RegExp(`INDEX idx_jobs_${group} `));
-      assert.doesNotMatch(details, /SCAN (jobs|running)|TEMP B-TREE/);
-      if (group === 'media' || group === 'thumbnail')
-        assert.match(details, /SEARCH running USING INDEX idx_jobs_status/);
+  for (const upgraded of [false, true]) {
+    if (upgraded)
+      db.exec(
+        `CREATE INDEX idx_jobs_sequential ON jobs(status,priority DESC,created_at,id) WHERE status='pending'`,
+      );
+    initializeJobs(db);
+    const version = db.prepare('PRAGMA schema_version').get();
+    initializeJobs(db);
+    assert.deepEqual(db.prepare('PRAGMA schema_version').get(), version);
+    assert.equal(
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name='idx_jobs_sequential'").get(),
+      undefined,
+    );
+    for (const group of ['catalog', 'media', 'thumbnail']) {
+      for (const normalOnly of [false, true]) {
+        const details = plan(claimSql(group, normalOnly));
+        assert.match(details, new RegExp(`INDEX idx_jobs_${group} `));
+        assert.doesNotMatch(details, /SCAN (jobs|running)|TEMP B-TREE/);
+        if (group === 'media' || group === 'thumbnail')
+          assert.match(details, /SEARCH running USING INDEX idx_jobs_status/);
+      }
     }
+    assert.match(plan(activeJobSql), /idx_jobs_active_youtube/);
   }
-  assert.match(plan(activeJobSql), /idx_jobs_active_youtube/);
   const catalog = createTake('catalog');
   assert.equal(catalog().type, 'crawl_channel');
   assert.equal(catalog(), undefined);
@@ -205,7 +219,7 @@ test('five high starts force one FIFO normal start per consumer, even after empt
   assert.equal(media().type, 'download_video');
 });
 
-test('sequential worker takes metadata; cancelled Shorts do not consume high starts', () => {
+test('catalog retries metadata; cancelled Shorts do not consume high media starts', () => {
   const youtubeId = 'short000001';
   db.prepare("INSERT INTO videos(uid,youtube_id,short_marked_at) VALUES ('short',?,'2025')").run(
     youtubeId,
@@ -215,15 +229,18 @@ test('sequential worker takes metadata; cancelled Shorts do not consume high sta
   insertRawJob({ payload });
   for (let i = 0; i < 6; i++) insertRawJob({});
   db.exec('UPDATE jobs SET priority=10');
-  const normal = insertRawJob({ type: 'crawl_channel' });
-  const claim = createTake('sequential');
+  const normal = insertRawJob({ type: 'download_audio' });
+  const claim = createTake('media');
+  const catalog = createTake('catalog');
+  assert.equal(catalog().id, metadata);
   assert.deepEqual(
     Array.from({ length: 6 }, () => claim().id),
-    [metadata, 3, 4, 5, 6, normal],
+    [3, 4, 5, 6, 7, normal],
   );
   assert.equal(getJobAdminById(2), undefined);
   fail(metadata, 'retry');
   assert.equal(getJobAdminById(metadata).status, 'pending');
+  assert.equal(catalog().id, metadata);
 });
 
 test('priority survives retry and recovery; a newly marked Short cannot retry', () => {
@@ -231,7 +248,7 @@ test('priority survives retry and recovery; a newly marked Short cannot retry', 
   db.prepare("INSERT INTO videos(uid,youtube_id) VALUES ('retry',?)").run(youtubeId);
   enqueue('download_audio', {});
   requestMedia(youtubeId, 'video');
-  const claim = createTake('sequential');
+  const claim = createTake('media');
   const job = claim();
   assert.equal(job.type, 'download_video');
   fail(job.id, 'network');
@@ -314,27 +331,30 @@ test('exhausted media yields to a pending duplicate and never clears published f
   assert.equal(db.prepare('SELECT video_status FROM videos').get().video_status, 'ready');
 });
 
-test('queue takes enqueued jobs in FIFO order, including equal timestamps', () => {
-  enqueue('download_video', { youtubeId: 'first000001' });
-  enqueue('download_audio', { youtubeId: 'second00001' });
-  enqueue('download_thumbnail', { youtubeId: 'third000001' });
-  db.prepare("UPDATE jobs SET created_at = '2026-08-16T00:00:00Z'").run();
+for (const [group, type] of [
+  ['catalog', 'crawl_channel'],
+  ['media', 'download_audio'],
+  ['thumbnail', 'download_thumbnail'],
+]) {
+  test(`${group} retries retain FIFO order, including equal timestamps`, () => {
+    const claim = createTake(group);
+    for (let i = 0; i < 3; i++) insertRawJob({ type });
+    db.exec("UPDATE jobs SET created_at = CASE WHEN id=3 THEN '2026-08-15' ELSE '2026-08-16' END");
+    const first = claim();
+    assert.equal(first.id, 3);
+    fail(first.id, 'retry');
+    for (const id of [3, 1, 2]) {
+      assert.equal(claim().id, id);
+      complete(id);
+    }
+    assert.equal(claim(), undefined);
+  });
+}
 
-  assert.deepEqual(
-    [take(), take(), take()].map((job) => ({ type: job.type, payload: JSON.parse(job.payload) })),
-    [
-      { type: 'download_video', payload: { youtubeId: 'first000001' } },
-      { type: 'download_audio', payload: { youtubeId: 'second00001' } },
-      { type: 'download_thumbnail', payload: { youtubeId: 'third000001' } },
-    ],
-  );
-  assert.equal(take(), undefined);
-});
-
-test('take atomically marks the returned job processing and increments attempts', () => {
+test('media claim atomically marks the returned job processing and increments attempts', () => {
   enqueue('download_video', { youtubeId: 'atomic00001' });
 
-  const job = take();
+  const job = createTake('media')();
   assert.ok(job);
   assert.deepEqual(
     { ...db.prepare('SELECT status, attempts FROM jobs WHERE id = ?').get(job.id) },
@@ -344,7 +364,7 @@ test('take atomically marks the returned job processing and increments attempts'
 
 test('complete marks a processing job done', () => {
   enqueue('download_audio', { youtubeId: 'complete001' });
-  const job = take();
+  const job = createTake('media')();
   assert.ok(job);
 
   complete(job.id);
@@ -517,7 +537,7 @@ test('deletion respects other active jobs, history and rollback on status failur
   } finally {
     db.exec('DROP TRIGGER reject_reset');
   }
-  assert.equal(take().id, pending);
+  assert.equal(createTake('media')().id, pending);
   assert.equal(deleteJobById(insertRawJob({ payload, status: 'failed' })).resetStatus, null);
   assert.deepEqual(
     { ...db.prepare('SELECT video_status,audio_status FROM videos').get() },

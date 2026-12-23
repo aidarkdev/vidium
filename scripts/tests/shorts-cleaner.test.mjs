@@ -26,7 +26,7 @@ Object.assign(process.env, {
 const { db } = await import('../../src/lib/db.ts');
 const { insertVideos } = await import('../../src/catalog/video-mutations.ts');
 const { getVideoByUid } = await import('../../src/catalog/video.ts');
-const { loadFeedPage, getNewVideosSince } = await import('../../src/catalog/feed.ts');
+const { loadFeedPage } = await import('../../src/catalog/feed.ts');
 const { enqueue, resetStale, cancelPendingShorts } = await import('../../src/queue/repository.ts');
 const {
   shortsCleanerEnabled,
@@ -159,8 +159,10 @@ test('default off, durable marks, pending-only cancellation and exact file clean
   assert.equal(marker.get('manual00001').short_marked_at, null);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'").get().n, 1);
   assert.equal(getVideoByUid(uid), undefined);
-  assert.equal(loadFeedPage('user', { page: 1, channelId: 0, tag: 'all' }).total, 2);
-  assert.equal(getNewVideosSince('1970-01-01T00:00:00Z').length, 2);
+  const feed = loadFeedPage('user', { page: 1, channelId: 0, tag: 'all' });
+  assert.equal(feed.total, 2);
+  assert.equal(feed.cards.length, 2);
+  assert.ok(feed.cards.every((card) => card.uid !== uid));
   db.prepare(
     "UPDATE videos SET video_status = 'ready', audio_status = 'ready' WHERE youtube_id = ?",
   ).run(shortId);

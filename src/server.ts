@@ -36,7 +36,6 @@ import {
   handleSidebarMode,
   handlePoliticsPreference,
   handleStatus,
-  handleSince,
   handleFeedCards,
 } from './handlers/api-feed.ts';
 import {
@@ -277,11 +276,6 @@ const routes: RouteConfig[] = [
     method: 'get',
     path: '/api/status',
     handler: handleStatus,
-  },
-  {
-    method: 'get',
-    path: '/api/since',
-    handler: handleSince,
   },
   {
     method: 'get',

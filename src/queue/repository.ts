@@ -174,8 +174,6 @@ export function createTake(group: Group) {
   };
 }
 
-export const take = createTake('sequential');
-
 export function cancelPendingShorts(): void {
   stmtCancelPendingShorts.run();
 }
