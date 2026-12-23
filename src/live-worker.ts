@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import { createInterface } from 'node:readline';
+import { canSwitch } from './catalog/live.ts';
 import { MANUAL_CHANNEL_ID } from './catalog/manual-channel.ts';
 import { config } from './config.ts';
 import { LiveBuffer } from './infrastructure/live-buffer.ts';
@@ -124,9 +125,11 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
     }
   }
 
-  function select(id: number) {
+  function select(id: number, deadline?: number) {
     if (stopping || !Number.isSafeInteger(id)) return null;
     const next = immediate(() => {
+      // A queued socket command can outlive its caller or its discovery result.
+      if (deadline !== undefined && (!(deadline > Date.now()) || !canSwitch(id))) return null;
       const row = channel.get(id, MANUAL_CHANNEL_ID);
       if (!row) return null;
       if (selected?.id === id && active(selected)) return selected;
@@ -143,7 +146,9 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
       };
     });
     if (!next) return null;
-    if (selected !== next) {
+    if (selected === next) {
+      selected.accepted = Date.now();
+    } else {
       cancel();
       selected = next;
       running ??= run();

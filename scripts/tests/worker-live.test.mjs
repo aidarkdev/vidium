@@ -156,6 +156,18 @@ test('late metadata cannot launch FFmpeg; disablement cancels startup without da
   setChannelLiveEnabled(b, true);
 });
 
+test('queued control commands recheck deadline and availability before selection', (t) => {
+  const { worker } = fixture(t);
+  const now = Date.now();
+  const before = state().generation;
+  db.prepare(`INSERT INTO channel_live_status(channel_id,status,check_started_at,checked_at)
+    VALUES (?,'live',?,?)`).run(a, now, now);
+  assert.equal(worker.select(a, now), null);
+  db.prepare("UPDATE channel_live_status SET status='offline' WHERE channel_id=?").run(a);
+  assert.equal(worker.select(a, now + 5000), null);
+  assert.equal(state().generation, before);
+});
+
 test('60 seconds from acceptance or playback heartbeat, independent of page activity', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
   for (const playing of [false, true]) {
@@ -168,7 +180,7 @@ test('60 seconds from acceptance or playback heartbeat, independent of page acti
     const res = viewer();
     assert.ok(worker.join(gen, res) > 0);
     t.mock.timers.tick(29000);
-    recordLiveActivity(true, playing);
+    recordLiveActivity(true, playing && gen);
     if (playing) t.mock.timers.tick(59000);
     assert.equal(state().status, 'live');
     assert.ok(state().worker_fresh_until > Date.now());
@@ -182,17 +194,36 @@ test('60 seconds from acceptance or playback heartbeat, independent of page acti
   }
 });
 
+test('repeat selection at 59s renews the full grace period without restarting', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  const { worker, runs } = fixture(t);
+  const generation = worker.select(a);
+  await setImmediate();
+  const [run] = runs;
+  run.push(video);
+  const res = viewer();
+  assert.ok(worker.join(generation, res) > 0);
+  t.mock.timers.tick(59000);
+  assert.equal(worker.select(a), generation);
+  t.mock.timers.tick(59999);
+  assert.equal(state().status, 'live');
+  assert.equal(runs.length, 1);
+  assert.ok(!run.signal.aborted && !res.destroyed);
+  t.mock.timers.tick(1);
+  assert.ok(run.signal.aborted && res.destroyed);
+});
+
 test('repeat selection checks expiry before the next timer tick', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
   const { worker, runs } = fixture(t);
   const first = worker.select(a);
   await setImmediate();
   runs[0].push(video);
-  t.mock.timers.setTime(110000);
-  recordLiveActivity(false, true);
+  t.mock.timers.tick(10000);
+  recordLiveActivity(false, first);
   t.mock.timers.setTime(169999);
   assert.equal(worker.select(a), first);
-  t.mock.timers.setTime(170000);
+  t.mock.timers.setTime(229999);
   const next = worker.select(a);
   assert.ok(next > first);
   assert.ok(runs[0].signal.aborted);

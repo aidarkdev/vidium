@@ -80,9 +80,9 @@ test('only explicit authenticated activity extends independent shared timestamps
   ]);
   const state = () => db.prepare('SELECT * FROM live_state').get();
   assert.equal(state().page_active_at, null);
-  await readJson(await h.sameOrigin(path, { ...post, json: { page: false, playing: true } }), 200);
+  await readJson(await h.sameOrigin(path, { ...post, json: { page: false, playing: true } }), 400);
   const player = state().player_active_at;
-  assert.ok(player);
+  assert.equal(player, null);
   assert.equal(startLiveCheck(assert.fail), undefined);
   await Promise.all(
     users.map(async (cookie) => readJson(await h.sameOrigin(path, { ...post, cookie }), 200)),

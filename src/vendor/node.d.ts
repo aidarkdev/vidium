@@ -43,6 +43,7 @@ declare function setInterval(handler: () => void, timeout?: number): unknown;
 declare function clearInterval(id: unknown): void;
 
 declare const process: {
+  pid: number;
   stdin: NodeJS.ReadableStream;
   exitCode: number;
   env: Record<string, string | undefined>;
@@ -280,6 +281,7 @@ declare module 'node:fs/promises' {
 declare module 'node:http' {
   import type { Socket } from 'node:net';
   interface IncomingMessage {
+    resume(): this;
     statusCode?: number;
     pipe(destination: ServerResponse): void;
     readonly destroyed: boolean;
@@ -316,6 +318,8 @@ declare module 'node:http' {
     ): this;
     once(event: 'error', listener: (error: Error) => void): this;
     listen(port: number, host: string, callback?: () => void): void;
+    listen(options: { fd: number } | { path: string }, callback?: () => void): void;
+    closeAllConnections(): void;
     close(callback?: () => void): void;
   }
 

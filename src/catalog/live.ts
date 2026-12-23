@@ -1,13 +1,43 @@
 import { db, immediate } from '../lib/db.ts';
 import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
 
-const heartbeat = db.prepare(`UPDATE live_state SET
-  page_active_at = COALESCE(?, page_active_at),
-  player_active_at = COALESCE(?, player_active_at) WHERE id = 1`);
+const pageHeartbeat = db.prepare('UPDATE live_state SET page_active_at = ? WHERE id = 1');
+const active = `status IN ('starting','live','reconnecting') AND worker_fresh_until > ?
+  AND EXISTS (SELECT 1 FROM channels WHERE id = channel_id AND live_enabled = 1)`;
+const playbackHeartbeat = db.prepare(`UPDATE live_state SET player_active_at = ?
+  WHERE generation = ? AND ${active}`);
 
-export function recordLiveActivity(page: boolean, playing: boolean) {
+export function recordLiveActivity(page: boolean, generation: number | false) {
   const now = Date.now();
-  heartbeat.run(page ? now : null, playing ? now : null);
+  if (page) pageHeartbeat.run(now);
+  return generation === false || !!playbackHeartbeat.run(now, generation, now).changes;
+}
+
+const snapshot = db.prepare(`SELECT generation, status, channel_id AS channelId,
+  title, actual_height AS actualHeight, (${active}) AS active FROM live_state WHERE id = 1`);
+
+export function liveStatus() {
+  const row = snapshot.get(Date.now());
+  if (!row) throw new Error('Missing live state');
+  const { generation, status, channelId, title, actualHeight, active } = row;
+  if (active) return { generation, status, channelId, title, actualHeight };
+  return {
+    generation,
+    status: status === 'idle' || status === 'ended' ? status : 'error',
+    channelId: null,
+    title: null,
+    actualHeight: null,
+  };
+}
+
+const available =
+  db.prepare(`SELECT 1 FROM channels c JOIN channel_live_status s ON c.id = s.channel_id
+  WHERE c.id = ? AND c.id != ? AND c.live_enabled = 1 AND s.status = 'live'
+    AND s.checked_at > ? AND s.checked_at <= ?`);
+
+export function canSwitch(channelId: number) {
+  const now = Date.now();
+  return !!available.get(channelId, MANUAL_CHANNEL_ID, now - 60_000, now);
 }
 
 const list = db.prepare(`

@@ -20,17 +20,17 @@ function purgeStale(): void {
   }
 }
 
-function consume(key: string): boolean {
+function consume(key: string, max = MAX_ATTEMPTS, windowMs = WINDOW_MS): boolean {
   const now = Date.now();
   purgeStale();
   const entry = store.get(key);
 
-  if (!entry || now > entry.resetAt) {
-    store.set(key, { count: 1, resetAt: now + WINDOW_MS });
+  if (!entry || now >= entry.resetAt) {
+    store.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }
 
-  if (entry.count >= MAX_ATTEMPTS) return false;
+  if (entry.count >= max) return false;
 
   entry.count++;
   return true;
@@ -61,4 +61,8 @@ export function resetLoginRateLimit(ip: string): void {
 
 export function checkRegistrationRateLimit(ip: string): boolean {
   return consume(`register:${ip}`);
+}
+
+export function checkSwitchRateLimit(userId: number): boolean {
+  return consume(`live:${userId}`, 1, 15_000);
 }

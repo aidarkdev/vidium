@@ -241,7 +241,8 @@ Invalid fields return 400 `invalid request` unless noted below.
 | `download`, `play` | Guest-visible or session | Public `uid`; `type` (download) or `kind` (play): `video` or `audio` |
 | `sidebar/mode` | Session | `mode`: `channels` or `tags` |
 | `feed/politics` | Session | **Exact** boolean `showPolitics` |
-| `live/heartbeat` | Session | **Exact** booleans `page` and `playing` |
+| `live/heartbeat` | Session | **Exact** booleans `page` and `playing`; positive safe integer `generation` required only when playing |
+| `live/switch` | Session | **Exact** safe integer `channelId` > 1 |
 | `channel` | Admin | Channel `url` (`invalid channel URL …`); optional strings `tags`, `displayName` default to empty when omitted or null |
 | `video` | Admin | Video `url` (`invalid YouTube video URL`) |
 | `channel/display-name`, `channel/tags` | Admin | Integer `channelId` > 1 and string `displayName` or `tags`, respectively |
@@ -279,7 +280,11 @@ page cancels both requests and the interval. Playback is pending stage 09.
 `POST /api/live/heartbeat` checks the session and standard Origin guard. Each
 true flag refreshes its own shared timestamp in `live_state`; false leaves it
 unchanged. Returns `{"ok":true}`. No player process starts. Send every 15 seconds
-while visible with `page: true`, independently of `playing`.
+while visible with `page: true, playing: false`. Separately, while watching or
+waiting for startup/recovery send `{"page":false,"playing":true,"generation":7}`
+every 15 seconds. Playback requires a fresh worker, enabled channel, matching
+generation and `starting`, `live` or `reconnecting`. Otherwise 409
+`stale_generation`; a simultaneous page heartbeat still counts.
 
 `GET /api/live/channels` requires a session and returns uncached `{ok, channels}`.
 Each enabled channel has `id`, `name`, `status` (`unknown`, `checking`, `live`,
@@ -410,9 +415,9 @@ rather than silently running anonymously.
 
 ### Standalone live worker (stage 07)
 
-`src/live-worker.ts` is a manual staging entry point. Run it only in the
+`src/live-worker.ts` remains a manual staging entry point. Run it only in the
 [isolated test environment](live/02-source.md#как-повторить) with a local
-SOCKS5 proxy. There is no automatic startup or public stream route. The
+SOCKS5 proxy. For socket activation use the separate service below. The
 canonical database path plus `.live-lock` excludes a second live worker
 independently of `.worker-lock`. Keep both lock files in place. After a crash
 verify that the old process group has exited before starting another worker.
@@ -427,7 +432,9 @@ Each accepted change increments `live_state.generation` in SQLite and samples
 the saved height limit. `starting` becomes `live` once the buffer can serve a
 keyframe. If the buffer loses its last usable keyframe the status returns to
 `starting` until viewers can join again. Existing viewers stay connected.
-Repeat selections reuse the generation only while its activity window is open.
+Repeat selections within the activity window renew it for 60 seconds without
+changing generation or restarting the source. After expiry a selection starts
+a new generation.
 The worker checks ownership on data and every second, refreshing
 `worker_fresh_until` for five seconds. A switch closes viewers immediately
 and waits for child cleanup before starting the latest selection. The grace
@@ -435,6 +442,40 @@ period is 60 seconds from acceptance or the last playback heartbeat. Page
 activity does not extend it. Timeout, normal EOF and shutdown leave `idle`;
 source failure leaves `error`. Neither resets the generation. See the
 [command interface and verification](live/07-worker.md#результат).
+
+### Live transport (stage 08, staging only)
+
+All routes require a session. `POST /api/live/switch` uses the standard Origin
+guard and takes `{"channelId":2}`. Both the HTTP server and the worker inside
+its selection transaction require an enabled channel with a live discovery
+result less than 60 seconds old (409 otherwise). The HTTP process permits
+one eligible command per user across sessions every 15 seconds (429). This
+in-memory limit resets on HTTP restart. Only this route connects to
+`LIVE_SOCKET`. Missing configuration or transport failure gives 503. Commands
+expire after five seconds. Success `{"ok":true,"generation":7}` acknowledges
+selection; poll for readiness.
+
+`GET /api/live/status` returns `{ok, generation, status, channelId, title,
+actualHeight}` from SQLite. Inactive states (`idle`, `ended`, `error`) keep
+the generation with null metadata. An expired worker lease reports `error`.
+`GET /live/stream?generation=7` requires `live` and that exact generation
+(409 otherwise). It returns `X-Accel-Redirect: /protected_live/7` to nginx.
+The internal proxy passes the cookie to the worker. It checks generation
+before writing and validates the session on join and every five seconds.
+This leaves room for a five-second SQLite busy wait within the 15-second
+disconnect target.
+The worker disconnects on expiry, logout or session lookup failure. Already
+delivered bytes can still play. Reconnect through the public route.
+
+The [local stand](../scripts/live-transport.mjs) contains the tested nginx
+location and temporary user unit settings. `src/live-service.ts` expects
+systemd `Accept=no`, one listening Unix socket on fd 3 (`0600`, HTTP and
+worker under the same account), `KillMode=mixed` and a private runtime
+directory. Only the worker creates `${LIVE_SOCKET}.data` (`0660`). For
+separate nginx users grant group traversal and data socket access only.
+Never point nginx at the control socket. During a crash the internal proxy
+may return 502 until the five-second lease expires. Keep request cookies
+out of logs. No setup or production nginx changes are included.
 
 ### Manual video registration
 
