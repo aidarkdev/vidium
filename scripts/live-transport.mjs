@@ -8,6 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createHttpHarness } from './tests/http-test-helpers.mjs';
 
 const h = await createHttpHarness('live-stand', {
+  // The player scenario keeps the catalog open for a full minute after Stop.
+  SESSION_MAX_AGE: '300000',
   YTDLP_PROXY: 'socks5h://127.0.0.1:1',
   PROXY_STATUS_PATH: '/unused',
 });
@@ -23,7 +25,7 @@ const pid = () => Number(systemctl('show', '-p', 'MainPID', '--value', service))
 const journal = () => run('journalctl', '--user', '-u', service, '--no-pager', '-o', 'cat');
 const mode = (path) => statSync(path).mode & 0o777;
 const viewers = Array.from({ length: 4 }, () => h.sessionCookie(h.seedUser()));
-const channels = ['first', 'second'].map((name) => h.seedChannel({ name }).id);
+const channels = ['first', 'second', 'third'].map((name) => h.seedChannel({ name }).id);
 const bin = `${dir}/bin`;
 let nginx;
 let started = false;
@@ -42,7 +44,9 @@ esac
     `${bin}/ffmpeg`,
     `#!/bin/sh
 echo $$ >> "${dir}/children"
-exec /usr/bin/ffmpeg -v error -re -f lavfi -i testsrc2=s=640x360:r=25 -f lavfi -i sine=r=48000 \
+size=640x360
+if [ -f "${dir}/480p" ]; then size=854x480; fi
+exec /usr/bin/ffmpeg -v error -re -f lavfi -i testsrc2=s=$size:r=25 -f lavfi -i sine=r=48000 \
   -c:v libx264 -preset ultrafast -g 25 -c:a aac -video_track_timescale 90000 \
   -movflags +delay_moov+frag_keyframe+default_base_moof+skip_trailer -f mp4 pipe:1
 `,
@@ -91,6 +95,10 @@ http {
   uwsgi_temp_path uwsgi;
   server {
     listen 127.0.0.1:${port};
+    location ~ ^/(engine/core\\.js|parts/[a-z-]+/(index|handlers|template)\\.js|static/js/media-queue\\.js|static/css/style\\.css)$ {
+      root "${process.cwd()}/src";
+      types { text/javascript js; text/css css; }
+    }
     location / {
       proxy_set_header Host $http_host;
       proxy_pass ${h.origin};
@@ -239,6 +247,75 @@ http {
   await (await watch(3, 0)).cancel();
   assert.equal(journal().match(/live service ready/g)?.length, 2);
   console.log('second activation only after a new selection');
+  if (process.argv.includes('--player')) {
+    const { chromium } = await import('playwright-core');
+    const browser = await chromium.launch({
+      executablePath: process.env.VIDIUM_CHROMIUM_PATH || '/usr/bin/google-chrome',
+      args: ['--autoplay-policy=no-user-gesture-required'],
+    });
+    try {
+      const open = async (viewer) => {
+        const page = await browser.newPage();
+        await page.context().addCookies([{ name: 'sid', value: viewers[viewer].sid, url: origin }]);
+        await page.goto(`${origin}/live`, { waitUntil: 'domcontentloaded' });
+        return page;
+      };
+      const [a, b] = await Promise.all([open(0), open(2)]);
+      const playing = (page, gen) =>
+        page.waitForFunction((generation) => {
+          const video = document.querySelector('video');
+          const height = generation === 5 ? 480 : 360;
+          return (
+            video?.src.endsWith(`generation=${generation}`) &&
+            video.videoHeight === height &&
+            document.querySelector('[data-ref="quality"]').textContent === `${height}p` &&
+            video.currentTime > 0 &&
+            !video.paused
+          );
+        }, gen);
+      const switchTo = async (index) => {
+        h.db.prepare('UPDATE channel_live_status SET checked_at=?').run(Date.now());
+        await a.locator(`[data-id="${channels[index]}"]`).click();
+      };
+      const toggle = (page) => page.locator('[data-action="toggle"]').click();
+      await Promise.all([playing(a, 3), playing(b, 3)]);
+      console.log('two viewers decoding A');
+      await delay(15000);
+      await switchTo(1);
+      await Promise.all([playing(a, 4), playing(b, 4)]);
+      await toggle(b);
+      console.log('both followed B; second stopped');
+      await delay(15000);
+      // Keep the advertised height at 360p to verify correction from decoded metadata.
+      writeFileSync(`${dir}/480p`, '');
+      await switchTo(2);
+      await playing(a, 5);
+      await b.getByText('third · News').waitFor();
+      assert.equal(await b.locator('video').getAttribute('src'), null);
+      await toggle(b);
+      await playing(b, 5);
+      assert.equal((await (await call('/api/live/status')).json()).generation, 5);
+      await Promise.all([toggle(a), b.locator('video').evaluate((video) => video.pause())]);
+      await b.getByText('Stopped on this device').waitFor();
+      assert.equal(await b.locator('video').getAttribute('src'), null);
+      console.log('second rejoined C; checking idle expiry after Stop and native pause');
+      const activity = () =>
+        h.db.prepare('SELECT page_active_at, player_active_at FROM live_state').get();
+      const last = activity().player_active_at;
+      assert.ok(last);
+      await delay(55000);
+      assert.equal(activity().player_active_at, last);
+      await delay(7000);
+      assert.equal(activity().player_active_at, null);
+      assert.ok(activity().page_active_at > last + 45000);
+      assert.equal((await (await call('/api/live/status')).json()).status, 'idle');
+      assert.equal(pid(), 0);
+      await Promise.all([a, b].map((page) => page.getByText('Choose a channel').waitFor()));
+      console.log('catalog activity did not keep the service alive');
+    } finally {
+      await browser.close();
+    }
+  }
 } finally {
   if (nginx && nginx.exitCode === null) {
     const exit = once(nginx, 'exit');

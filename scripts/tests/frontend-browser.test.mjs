@@ -67,27 +67,19 @@ async function mountAdmin(page, state = adminState()) {
   await mountRealPart(page, { partName: 'admin-page', id: 'admin-page' });
 }
 
+function liveLabels(lang) {
+  const keys = `title choose play stop switch volume fullscreen exit unknown checking offline
+    error live current checked failed empty blocked stopped starting playing waiting
+    reconnecting ended interrupted unavailable limited switchFailed`;
+  return Object.fromEntries(keys.split(/\s+/).map((key) => [key, translate(lang, `live.${key}`)]));
+}
+
 for (const lang of ['en', 'ru']) {
   browserTest(
     `live catalog refreshes only while visible and preserves player (${lang})`,
     async (page) => {
       const id = 'live-page';
-      const labels = Object.fromEntries(
-        [
-          'title',
-          'choose',
-          'preview',
-          'unknown',
-          'checking',
-          'offline',
-          'error',
-          'live',
-          'current',
-          'checked',
-          'failed',
-          'empty',
-        ].map((key) => [key, translate(lang, `live.${key}`)]),
-      );
+      const labels = liveLabels(lang);
       const channels = ['unknown', 'checking', 'offline', 'error', 'live'].map((status, i) => ({
         id: i + 2,
         name: `<b>${i}</b>`,
@@ -107,6 +99,9 @@ for (const lang of ['en', 'ru']) {
         };
         window.visibility(true);
         window.fetch = async (url, options) => {
+          if (url.endsWith('/status')) {
+            return Response.json({ ok: true, generation: 1, status: 'idle', channelId: null });
+          }
           window.calls.push([url, options.method, options.body]);
           if (window.pending) {
             options.signal.addEventListener('abort', () => window.aborts++);
@@ -125,20 +120,21 @@ for (const lang of ['en', 'ru']) {
         await page.locator('.live-status').allTextContents(),
         channels.map((c) => labels[c.status]),
       );
-      assert.equal(await page.locator('.live-page b, .live-page button').count(), 0);
+      assert.equal(await page.locator('.live-page b').count(), 0);
+      assert.equal(await page.getByRole('button', { name: labels.switch }).count(), 1);
+      assert.ok(await page.getByRole('button', { name: labels.play }).isDisabled());
       await page.evaluate(() => {
         window.player = document.querySelector('.live-player');
         window.first = document.querySelector('.live-page li');
         Object.assign(window.rows[1], {
           status: 'live',
-          current: 1,
           title: '<i>News</i>',
           checkedAt: 100000,
         });
         window.visibility(false);
       });
-      await page.getByText(labels.current).waitFor();
-      assert.equal((await partState(page, id)).channels[1].current, 1);
+      await page.getByText('<i>News</i>').waitFor();
+      assert.equal((await partState(page, id)).channels[1].status, 'live');
       assert.ok(await page.evaluate(() => window.first.isConnected));
       assert.equal(await page.locator('.live-page li i').count(), 0);
       assert.ok((await page.locator('.live-page li small').textContent()).includes(labels.checked));
@@ -186,6 +182,262 @@ for (const lang of ['en', 'ru']) {
     },
   );
 }
+
+browserTest(
+  'live Stop during a switch ignores the late reply and keeps status updates',
+  async (page) => {
+    const id = 'live-page';
+    const labels = liveLabels('ru');
+    const channels = [{ id: 2, name: 'Новости', status: 'live' }];
+    await page.clock.install();
+    await page.evaluate((channels) => {
+      window.source = { generation: 0, status: 'idle', channelId: null };
+      window.fetch = async (url) => {
+        if (url.endsWith('/switch')) {
+          return new Promise((resolve) => {
+            window.accept = () =>
+              resolve({ ok: true, json: async () => ({ ok: true, generation: 1 }) });
+          });
+        }
+        return { ok: true, json: async () => ({ ok: true, channels, ...window.source }) };
+      };
+    }, channels);
+    await mountRealPart(page, { id, partName: id, state: { channels, labels } });
+    await page.getByText(labels.choose).waitFor();
+    await page.getByText(labels.switch).click();
+    await page.getByText(labels.stop, { exact: true }).click();
+    await page.evaluate(() => {
+      window.source = { generation: 1, status: 'live', channelId: 2 };
+      window.accept();
+    });
+    await page.clock.fastForward(3000);
+    await page.getByText(labels.stopped).waitFor();
+    assert.equal(await page.locator('video').getAttribute('src'), null);
+    assert.equal(await page.locator('.live-status').textContent(), labels.current);
+    for (const [status, label] of [
+      ['error', labels.unavailable],
+      ['ended', labels.ended],
+    ]) {
+      await page.evaluate((status) => {
+        window.source = { generation: 1, status, channelId: null };
+      }, status);
+      await page.clock.fastForward(3000);
+      assert.equal(await page.locator('[data-ref="indicator"]').textContent(), label);
+    }
+  },
+);
+
+browserTest('live pause stops heartbeats and Play waits for a fresh generation', async (page) => {
+  const id = 'live-page';
+  const labels = liveLabels('en');
+  const channels = [{ id: 2, name: 'News', status: 'live' }];
+  await page.clock.install();
+  await page.evaluate((channels) => {
+    Element.prototype.requestFullscreen = undefined;
+    window.streams = [];
+    window.beats = [];
+    window.pending = [];
+    window.fetch = async (url, options) => {
+      if (url.endsWith('/heartbeat')) window.beats.push(JSON.parse(options.body));
+      if (url.endsWith('/status')) {
+        const generation = window.defer
+          ? await new Promise((resolve) => window.pending.push(resolve))
+          : 1;
+        return {
+          ok: true,
+          json: async () => ({ ok: true, generation, status: 'live', channelId: 2 }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true, channels }) };
+    };
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      set(url) {
+        window.streams.push(url);
+      },
+    });
+    HTMLMediaElement.prototype.play = async function () {
+      this.dispatchEvent(new Event('playing'));
+    };
+  }, channels);
+  await mountRealPart(page, { id, partName: id, state: { channels, labels } });
+  assert.ok(await page.locator('[data-action="fullscreen"]').isHidden());
+  await page.locator('video').dispatchEvent('pause');
+  await page.clock.runFor(60000);
+  assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.stopped);
+  const beats = await page.evaluate(() => window.beats);
+  assert.equal(beats.filter((beat) => beat.playing).length, 1);
+  assert.ok(beats.filter((beat) => beat.page).length >= 4);
+  await page.evaluate(() => {
+    window.defer = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.getByRole('button', { name: labels.play }).click();
+  await page.evaluate(() => window.pending[0](2));
+  assert.deepEqual(await page.evaluate(() => window.streams), ['/live/stream?generation=1']);
+  await page.evaluate(() => window.pending[1](3));
+  assert.deepEqual(await page.evaluate(() => window.streams), [
+    '/live/stream?generation=1',
+    '/live/stream?generation=3',
+  ]);
+  await page.locator('video').dispatchEvent('pause');
+  await page.getByRole('button', { name: labels.play }).click();
+  await page.getByRole('button', { name: labels.stop }).click();
+  await page.evaluate(() => window.pending[2](4));
+  assert.equal(await page.evaluate(() => window.streams.length), 2);
+  assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.stopped);
+});
+
+browserTest('live player separates local intent, worker state and media events', async (page) => {
+  const id = 'live-page';
+  const labels = liveLabels('en');
+  const channels = [2, 3, 4].map((id) => ({ id, name: `Channel ${id}`, status: 'live' }));
+  await page.clock.install();
+  await page.evaluate((channels) => {
+    window.source = {
+      ok: true,
+      generation: 1,
+      status: 'live',
+      channelId: 2,
+      actualHeight: 360,
+      title: '<News>',
+    };
+    window.beats = [];
+    window.selections = [];
+    const reply = (data) => ({ ok: true, json: async () => structuredClone(data) });
+    window.fetch = async (url, options) => {
+      if (url.endsWith('/status')) {
+        if (window.defer)
+          return new Promise((resolve) => {
+            window.pendingStatus = options.signal;
+            const snapshot = structuredClone(window.source);
+            window.late = () => resolve(reply(snapshot));
+          });
+        return reply(window.source);
+      }
+      if (url.endsWith('/heartbeat')) window.beats.push(JSON.parse(options.body));
+      if (url.endsWith('/switch')) {
+        window.selections.push(JSON.parse(options.body));
+        if (window.limited) return new Response(null, { status: 429 });
+        Object.assign(window.source, { generation: 2, channelId: 3, status: 'starting' });
+        return reply({ ok: true, generation: 2 });
+      }
+      return reply({ ok: true, channels });
+    };
+    window.block = true;
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      set(url) {
+        this.stream = url;
+      },
+    });
+    HTMLMediaElement.prototype.play = async function () {
+      window.video = this;
+      if (window.block) throw new DOMException('blocked', 'NotAllowedError');
+      this.dispatchEvent(new Event('playing'));
+    };
+  }, channels);
+  await mountRealPart(page, { id, partName: id, state: { channels, labels } });
+  const indicator = () => page.locator('[data-ref="indicator"]').textContent();
+  const quality = () => page.locator('[data-ref="quality"]').textContent();
+  const toggle = () => page.locator('[data-action="toggle"]').click();
+  const beats = () => page.evaluate(() => window.beats.filter((beat) => beat.playing));
+  const tick = () => page.clock.fastForward(3000);
+  assert.equal(await indicator(), labels.blocked);
+  await page.clock.fastForward(15000);
+  assert.deepEqual(await beats(), []);
+  await page.evaluate(() => {
+    window.block = false;
+  });
+  await toggle();
+  assert.equal(await indicator(), labels.playing);
+  assert.equal(await quality(), '360p');
+  assert.equal(await page.locator('[data-ref="program"]').textContent(), 'Channel 2 · <News>');
+  await page.evaluate(() => {
+    Object.defineProperty(window.video, 'videoHeight', { value: 480, configurable: true });
+    window.video.dispatchEvent(new Event('loadedmetadata'));
+  });
+  assert.equal(await quality(), '480p');
+  await page.evaluate(() => {
+    Object.defineProperty(window.video, 'videoHeight', { value: 240 });
+    window.video.dispatchEvent(new Event('resize'));
+    window.video.dispatchEvent(new Event('waiting'));
+  });
+  assert.equal(await quality(), '240p');
+  assert.equal(await indicator(), labels.waiting);
+  await page.locator('input').fill('0.3');
+  assert.equal(await page.evaluate(() => window.video.volume), 0.3);
+  await page.getByText(labels.fullscreen).click();
+  await page.waitForFunction(() => document.fullscreenElement?.className === 'live-player');
+  await page.getByText(labels.exit).click();
+  await page.waitForFunction(() => !document.fullscreenElement);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.defer = true;
+  });
+  await page.clock.fastForward(15000);
+  assert.deepEqual(await beats(), Array(2).fill({ page: false, playing: true, generation: 1 }));
+  await page.evaluate(() => {
+    window.defer = false;
+  });
+  await page.locator('[data-id="3"]').click();
+  await page.evaluate(() => window.late());
+  assert.equal(await indicator(), labels.starting);
+  assert.equal((await beats()).at(-1).generation, 2);
+  await page.evaluate(() => {
+    window.source.status = 'reconnecting';
+  });
+  await tick();
+  assert.equal(await indicator(), labels.reconnecting);
+  await page.evaluate(() => {
+    window.source.status = 'live';
+  });
+  await tick();
+  assert.equal(await page.evaluate(() => window.video.stream), '/live/stream?generation=2');
+  for (const type of ['ended', 'error']) {
+    await page.evaluate((type) => {
+      Object.defineProperty(window.video, type, { value: true, configurable: true });
+      window.video.dispatchEvent(new Event('pause'));
+      window.video.dispatchEvent(new Event(type));
+      delete window.video[type];
+    }, type);
+    assert.equal(await indicator(), labels.interrupted);
+    await tick();
+    assert.equal(await indicator(), labels.playing);
+  }
+  await page.evaluate(() => {
+    window.limited = true;
+    Object.defineProperty(document, 'hidden', { value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.locator('[data-id="4"]').click();
+  await page.getByText(labels.limited).waitFor();
+  await toggle();
+  const count = (await beats()).length;
+  await page.evaluate(() => {
+    Object.assign(window.source, { generation: 3, channelId: 4 });
+  });
+  await page.clock.fastForward(60000);
+  assert.equal((await beats()).length, count);
+  assert.equal(await indicator(), labels.stopped);
+  assert.equal(await page.evaluate(() => window.video.stream), '/live/stream?generation=2');
+  await toggle();
+  assert.equal(await page.evaluate(() => window.video.stream), '/live/stream?generation=3');
+  assert.deepEqual(await page.evaluate(() => window.selections), [
+    { channelId: 3 },
+    { channelId: 4 },
+  ]);
+  await page.evaluate(() => {
+    window.defer = true;
+  });
+  await tick();
+  assert.equal(await page.evaluate(() => window.pendingStatus.aborted), false);
+  await destroyPart(page, id);
+  assert.ok(await page.evaluate(() => window.pendingStatus.aborted));
+  const before = await beats();
+  await page.evaluate(() => window.video.dispatchEvent(new Event('playing')));
+  await page.clock.fastForward(30000);
+  assert.deepEqual(await beats(), before);
+});
 
 function cinemaState(isAdmin = true) {
   return {
