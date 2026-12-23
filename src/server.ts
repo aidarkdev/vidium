@@ -39,7 +39,13 @@ import {
   handleStatus,
   handleFeedCards,
 } from './handlers/api-feed.ts';
-import { handleLiveChannels, handleLiveHeartbeat } from './handlers/api-live.ts';
+import {
+  handleLiveChannels,
+  handleLiveHeartbeat,
+  handleLiveSwitch,
+  handleLiveStatus,
+  handleLiveStream,
+} from './handlers/api-live.ts';
 import {
   handleAddChannel,
   handleSetChannelDisplayName,
@@ -78,6 +84,9 @@ interface RouteConfig {
 
 const routes: RouteConfig[] = [
   { method: 'get', path: '/live', handler: handleLive },
+  { method: 'get', path: '/live/stream', handler: handleLiveStream },
+  { method: 'get', path: '/api/live/status', handler: handleLiveStatus },
+  { method: 'post', path: '/api/live/switch', handler: handleLiveSwitch },
   { method: 'get', path: '/cinema', handler: handleCinema },
   { method: 'get', path: '/cinema/v/:id', handler: handleCinemaPlayer },
   { method: 'get', path: '/cinema/media/:id', handler: handleCinemaMedia },
