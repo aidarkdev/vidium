@@ -47,9 +47,8 @@ builds the physical filename and `mediaRedirect` builds that URI. See
   prepare statements. Set test paths **before** importing them. For standalone
   data contracts use `catalog/video-types.ts`, `catalog/manual-channel.ts`,
   `catalog/chapters.ts` and `queue/types.ts` (`http-catalog`).
-- `queue/repository.ts` also exports `take` for sequential claims in
-  `worker-queue` and `worker-runtime`. Production consumers use `createTake`
-  per group. The server and worker start listening or scheduling only under
+- `queue/consumer.ts` calls `createTake` in `queue/repository.ts` once per
+  group. The server and worker start listening or scheduling only under
   `import.meta.main`.
 
 ## Four paths through the code

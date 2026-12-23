@@ -296,6 +296,11 @@ group. Requests still queue. Lowering limits lets existing jobs finish. Raising
 them fills available slots at the next successful poll.
 
 Each free slot claims one eligible row atomically using `UPDATE ... RETURNING`.
+`worker-queue` checks both priority paths with `EXPLAIN QUERY PLAN` on 10,000
+mixed downloads plus a crawl, before and after upgrade. Expect an ordered search
+using `idx_jobs_catalog`, `idx_jobs_media` or `idx_jobs_thumbnail`, with
+`idx_jobs_status` for running download conflicts and `idx_jobs_active_youtube`
+for active job lookup. No full jobs scan or temporary sort is needed.
 Completion immediately checks the group again. Empty or blocked queues wait for
 a completion or the next poll. Media claims skip IDs already processing audio or
 video, protecting both final files, `.part`, fragments, `.ytdl`, `.remux` and chapter

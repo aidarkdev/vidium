@@ -3,14 +3,13 @@ import type { JobGroup } from './types.ts';
 
 // Keep partial-index predicates identical to the claim queries.
 export const groups = {
-  sequential: '',
   catalog: "type IN ('crawl_channel', 'fetch_metadata')",
   media: "type IN ('download_video', 'download_audio')",
   thumbnail: "type = 'download_thumbnail'",
-} satisfies Record<JobGroup | 'sequential', string>;
+} satisfies Record<JobGroup, string>;
 
 export function pendingWhere(predicate: string): string {
-  return predicate ? `status = 'pending' AND ${predicate}` : `status = 'pending'`;
+  return `status = 'pending' AND ${predicate}`;
 }
 
 export function youtubeIdSql(payload: 'payload' | 'jobs.payload') {
@@ -54,19 +53,11 @@ export function initializeJobs(db: DatabaseSync): void {
       `);
     }
     db.exec(`
+      DROP INDEX IF EXISTS idx_jobs_sequential;
       CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
       CREATE INDEX IF NOT EXISTS idx_jobs_active_youtube ON jobs(type, ${jobYoutubeId})
         WHERE ${active};
     `);
-    // Stage 8.2 excluded metadata from this index. IF NOT EXISTS alone would keep it.
-    if (
-      db
-        .prepare(`SELECT 1 FROM sqlite_schema WHERE name='idx_jobs_sequential'
-      AND sql LIKE '%fetch_metadata%'`)
-        .get()
-    ) {
-      db.exec('DROP INDEX idx_jobs_sequential');
-    }
     for (const [group, predicate] of Object.entries(groups)) {
       db.exec(`CREATE INDEX IF NOT EXISTS idx_jobs_${group}
         ON jobs(status, priority DESC, created_at, id)
