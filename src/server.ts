@@ -14,6 +14,7 @@ import type { Handler } from './lib/router.ts';
 
 import { handleLogin, handleRegister, handleLogout, handleLang } from './handlers/auth.ts';
 import { handleFeed } from './handlers/feed.ts';
+import { handleLive } from './handlers/live.ts';
 import { handleChannel } from './handlers/channel.ts';
 import { handleAdmin } from './handlers/admin.ts';
 import {
@@ -76,6 +77,7 @@ interface RouteConfig {
 }
 
 const routes: RouteConfig[] = [
+  { method: 'get', path: '/live', handler: handleLive },
   { method: 'get', path: '/cinema', handler: handleCinema },
   { method: 'get', path: '/cinema/v/:id', handler: handleCinemaPlayer },
   { method: 'get', path: '/cinema/media/:id', handler: handleCinemaMedia },

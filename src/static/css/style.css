@@ -1,5 +1,40 @@
 /* vidium — minimal styles */
 
+.live-page {
+  max-width: 56rem;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+
+.live-player {
+  display: grid;
+  align-content: center;
+  gap: 0.5rem;
+  text-align: center;
+  aspect-ratio: 16 / 9;
+  background: var(--surface-panel-bg);
+  border-radius: var(--radius-lg);
+  padding: 1rem;
+}
+
+.live-page ul {
+  padding: 0;
+  list-style: none;
+}
+
+.live-page li {
+  padding: 1rem 0;
+  border-bottom: var(--border-width) solid var(--border-default);
+}
+
+.live-status {
+  margin-inline-start: 0.75rem;
+}
+
+.live-page small {
+  color: var(--text-muted);
+}
+
 .cinema-page {
   min-width: 0;
 }

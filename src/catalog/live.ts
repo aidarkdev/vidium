@@ -14,14 +14,17 @@ const list = db.prepare(`
   SELECT c.id, COALESCE(NULLIF(c.display_name,''), c.name) AS name,
          CASE WHEN s.status = 'checking' AND s.check_started_at <= ? THEN 'error'
               ELSE COALESCE(s.status, 'unknown') END AS status,
-         s.checked_at AS checkedAt, s.title
+         s.checked_at AS checkedAt, s.title,
+         EXISTS (SELECT 1 FROM live_state WHERE channel_id = c.id
+                 AND status = 'live' AND worker_fresh_until > ?) AS current
   FROM channels c LEFT JOIN channel_live_status s ON s.channel_id = c.id
   WHERE c.live_enabled = 1 AND c.id != ?
   ORDER BY c.sort_order = 0, c.sort_order, 2, c.id`);
 
 export function liveChannels() {
   // Two bounded metadata calls plus cleanup. A dead worker may never restart.
-  return list.all(Date.now() - 300_000, MANUAL_CHANNEL_ID);
+  const now = Date.now();
+  return list.all(now - 300_000, now, MANUAL_CHANNEL_ID);
 }
 
 const settings = db.prepare(`
