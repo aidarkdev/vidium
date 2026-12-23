@@ -182,6 +182,7 @@ async function run(browser) {
       assert.equal(viewers.size, 2);
       for (const [i, stats] of current.entries()) {
         assert.deepEqual(stats.errors, []);
+        assert.equal(stats.stalls, i === 0 ? before.stalls : 0, `Viewer ${i + 1} stalled`);
         assert.equal(stats.height, height || 360);
         assert(
           !stats.muted && stats.frames > previous[i].frames && stats.time > previous[i].time,
@@ -199,7 +200,6 @@ async function run(browser) {
       if (height) assert(stats.tones > (i === 0 ? before.tones : 0), 'No audio signal');
       else assert(sorted.length >= seconds * 0.8 && p95 <= 150, 'Check flash/tone sync');
     }
-    assert.equal(previous[0].stalls, before.stalls);
     await second.close();
     await delay(2000, null, { ref: false });
     assert.equal(viewers.size, 1);
