@@ -2,6 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { startHttpSocksProxy } from '../src/infrastructure/http-socks-proxy.ts';
+import { startHlsGateway } from './live-hls.mjs';
 
 function newest(entries) {
   const active = entries.filter((entry) => entry.live_status === 'is_live');
@@ -14,7 +15,7 @@ function newest(entries) {
 
 function select(formats, limit, split = false) {
   const inputs = formats.filter(
-    (f) => ['https', 'm3u8', 'm3u8_native'].includes(f.protocol) && f.url?.startsWith('https://'),
+    (f) => ['m3u8', 'm3u8_native'].includes(f.protocol) && f.url?.startsWith('https://'),
   );
   const audio = inputs.findLast((f) => f.vcodec === 'none' && /^mp4a\.40\./.test(f.acodec));
   const choices = inputs.filter(
@@ -53,6 +54,7 @@ function inspect(proxy, url, extra = []) {
     ],
     { env: { PATH: '/usr/bin:/bin' }, maxBuffer: 16 * 1024 ** 2, timeout: 60000 },
   );
+  if (/HTTP Error (403|429)/i.test(result.stderr)) throw new Error('source_refused');
   if (result.status !== 0) throw new Error('metadata_failed');
   try {
     return JSON.parse(result.stdout);
@@ -79,55 +81,30 @@ function resolveChannel(proxy, channel) {
   );
 }
 
-function inputArgs(format, proxy) {
-  const headers = Object.entries(format.http_headers ?? {})
-    .filter(
-      ([name, value]) =>
-        /^(user-agent|accept|accept-language|referer|origin)$/i.test(name) && !/[\r\n]/.test(value),
-    )
-    .map(([name, value]) => `${name}: ${value}\r\n`)
-    .join('');
-  const url = new URL(format.url);
-  const expires = url.searchParams.get('expire') || url.pathname.match(/\/expire\/(\d+)/)?.[1];
-  if (format.protocol)
-    console.error({
-      height: format.height,
-      protocol: format.protocol,
-      video: format.vcodec,
-      audio: format.acodec,
-      ttlSeconds: expires ? Math.round(Number(expires) - Date.now() / 1000) : null,
-      headers: headers
-        .split('\r\n')
-        .filter(Boolean)
-        .map((line) => line.split(':')[0]),
-    });
-  return [
-    '-protocol_whitelist',
-    'https,http,tls,tcp,httpproxy,crypto',
-    ...(url.protocol === 'https:' ? ['-tls_verify', '1'] : []),
-    '-http_proxy',
-    proxy,
-    '-rw_timeout',
-    '15000000',
-    ...(headers ? ['-headers', headers] : []),
-    '-i',
-    format.url,
-  ];
-}
-
-function ffmpegArgs(formats, proxy) {
+function ffmpegArgs(urls) {
   return [
     '-nostdin',
     '-hide_banner',
     '-loglevel',
     'warning',
-    ...formats.flatMap((format) => inputArgs(format, proxy)),
+    ...urls.flatMap((url) => [
+      '-protocol_whitelist',
+      'http,tcp',
+      '-rw_timeout',
+      '25000000',
+      '-f',
+      'hls',
+      '-i',
+      url,
+    ]),
     '-map',
     '0:v:0',
     '-map',
-    `${formats.length - 1}:a:0`,
+    `${urls.length - 1}:a:0`,
     '-c',
     'copy',
+    '-t',
+    '90',
     '-bsf:a',
     'aac_adtstoasc',
     '-video_track_timescale',
@@ -140,22 +117,26 @@ function ffmpegArgs(formats, proxy) {
   ];
 }
 
-async function remux(formats, proxy) {
-  const ffmpeg = spawn('ffmpeg', ffmpegArgs(formats, proxy), {
-    stdio: ['ignore', 'inherit', 'pipe'],
-    env: { PATH: '/usr/bin:/bin', http_proxy: proxy, https_proxy: proxy },
+async function remux(formats, proxy, { ca, onData } = {}) {
+  let failure;
+  const gateway = await startHlsGateway(
+    formats,
+    proxy,
+    (error) => {
+      failure = error;
+      ffmpeg.kill('SIGKILL');
+    },
+    ca,
+  );
+  const ffmpeg = spawn('ffmpeg', ffmpegArgs(gateway.urls), {
+    stdio: ['ignore', onData ? 'pipe' : 'inherit', 'pipe'],
+    env: { PATH: '/usr/bin:/bin' },
   });
+  if (onData) ffmpeg.stdout.on('data', onData);
   let tail = '';
-  let refused = false;
   ffmpeg.stderr.on('data', (chunk) => {
     const text = tail + chunk.toString();
     tail = text.slice(-32);
-    if (refused) return;
-    if (/HTTP error (403|429)|403 Forbidden|429 Too Many Requests/i.test(text)) {
-      refused = true;
-      ffmpeg.kill('SIGKILL');
-      return;
-    }
     const reason = text.match(
       /HTTP error \d+|Connection refused|Invalid data|not on whitelist|certificate verification failed|timed out|Malformed AAC|Broken pipe|failed to reload playlist|failed to open segment/i,
     );
@@ -177,11 +158,11 @@ async function remux(formats, proxy) {
     ffmpeg.once('error', reject);
     ffmpeg.once('close', (code) => {
       clearInterval(monitor);
-      if (refused) reject(new Error('source_refused'));
+      if (failure) reject(failure);
       else if (code === 0) resolve();
       else reject(new Error('remux_failed'));
     });
-  });
+  }).finally(() => gateway.close());
 }
 
 async function main() {
@@ -204,4 +185,4 @@ async function main() {
 
 if (import.meta.main) await main();
 
-export { ffmpegArgs, newest, select };
+export { newest, remux, select };

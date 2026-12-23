@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer as httpsServer } from 'node:https';
 import { connect, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 import { startHttpSocksProxy } from '../../src/infrastructure/http-socks-proxy.ts';
-import { ffmpegArgs, newest, select } from '../live-source.mjs';
+import { newest, remux, select } from '../live-source.mjs';
 
 async function listen(t, handler) {
   const server = createServer(handler).listen(0, '127.0.0.1');
@@ -100,7 +103,7 @@ test('failed SOCKS negotiation never falls back to a reachable destination', asy
 
 test('only newest active stream, compatible inputs and height fallback', () => {
   const base = {
-    protocol: 'https',
+    protocol: 'm3u8_native',
     url: 'https://test.invalid/',
     vcodec: 'avc1.42',
     acodec: 'mp4a.40.2',
@@ -124,7 +127,36 @@ test('only newest active stream, compatible inputs and height fallback', () => {
   assert.deepEqual(select(separate, 360, true), separate);
 });
 
-test('FFmpeg fetches both HLS inputs and segments via SOCKS, fails closed on disconnect', async (t) => {
+function certificate(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'vidium-tls-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:prime256v1',
+      '-nodes',
+      '-x509',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=IP:127.0.0.1',
+      '-keyout',
+      'key',
+      '-out',
+      'cert',
+    ],
+    { cwd: dir, stdio: 'ignore' },
+  );
+  return { key: readFileSync(join(dir, 'key')), cert: readFileSync(join(dir, 'cert')) };
+}
+
+test('HTTPS HLS over SOCKS', { timeout: 30000 }, async (t) => {
   const segment = (source, codec) =>
     execFileSync('ffmpeg', [
       '-nostdin',
@@ -152,43 +184,74 @@ test('FFmpeg fetches both HLS inputs and segments via SOCKS, fails closed on dis
     direct++;
     socket.destroy();
   });
-  let online = true;
+  const trusted = certificate(t);
+  const untrusted = certificate(t);
+  let mode;
+  let tunnels = 0;
+  const serve = (req, res) => {
+    paths.push(req.url);
+    assert.equal(req.headers.range, 'bytes=0-');
+    assert.equal(req.headers['user-agent'], 'test-agent');
+    if (req.url === '/drop.ts') {
+      res.writeHead(200, { 'Content-Length': 10000 });
+      return res.write(media['/v.ts'].subarray(0, 512), () => res.socket.destroy());
+    }
+    if (mode === 'refused' && req.url === '/v.ts') return res.writeHead(403).end();
+    if (media[req.url]) return res.end(media[req.url]);
+    const extra = mode === 'drop' ? '#EXTINF:2,\ndrop.ts\n' : '#EXT-X-ENDLIST\n';
+    res.setHeader('Connection', mode === 'tls' ? 'close' : 'keep-alive');
+    res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n${req.url[1]}.ts\n${extra}`);
+  };
+  const good = httpsServer(trusted, serve);
+  const bad = httpsServer(untrusted, serve);
   const port = await listen(t, (socket) => {
     socket.once('data', () => {
-      if (!online) return socket.destroy();
+      if (mode === 'offline') return socket.destroy();
       socket.write(Buffer.from([5, 0]));
-      socket.once('data', () => {
+      socket.once('data', (request) => {
+        assert.equal(request.readUInt16BE(request.length - 2), origin);
+        tunnels++;
         socket.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
-        socket.once('data', (data) => {
-          const path = data.toString().split(' ')[1];
-          paths.push(path);
-          const body =
-            media[path] ??
-            Buffer.from(
-              `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n${path[1]}.ts\n#EXT-X-ENDLIST\n`,
-            );
-          socket.write(
-            `HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n`,
-          );
-          socket.end(body);
-        });
+        const server = mode === 'tls' && paths.length ? bad : good;
+        server.emit('connection', socket);
       });
     });
   });
   const proxy = await startHttpSocksProxy(`socks5://127.0.0.1:${port}`);
   t.after(proxy.close);
-  const inputs = ['v', 'a'].map((name) => ({ url: `http://127.0.0.1:${origin}/${name}.m3u8` }));
-  const args = ffmpegArgs(inputs, proxy.url);
-  const run = () =>
-    promisify(execFile)('ffmpeg', args, {
-      env: { PATH: process.env.PATH, http_proxy: proxy.url, https_proxy: proxy.url },
-      encoding: 'buffer',
-      timeout: 10000,
-    });
-  const { stdout } = await run();
-  for (const box of ['moov', 'moof', 'mdat', 'avc1', 'mp4a']) assert(stdout.includes(box));
-  assert.deepEqual(paths.sort(), ['/a.m3u8', '/a.ts', '/v.m3u8', '/v.ts']);
-  online = false;
-  await assert.rejects(run(), (error) => error.code > 0 && !error.killed);
+  const run = async (scenario) => {
+    mode = scenario;
+    paths.length = tunnels = 0;
+    const inputs = (mode === 'ok' ? ['v', 'a'] : ['v']).map((name) => ({
+      url: `https://127.0.0.1:${origin}/${name}.m3u8`,
+      http_headers: { 'User-Agent': 'test-agent' },
+    }));
+    const chunks = [];
+    await remux(inputs, proxy.url, { ca: trusted.cert, onData: (chunk) => chunks.push(chunk) });
+    return Buffer.concat(chunks);
+  };
+  await t.test('both trusted inputs and segments produce fMP4', async () => {
+    const stdout = await run('ok');
+    for (const box of ['moov', 'moof', 'mdat', 'avc1', 'mp4a']) assert(stdout.includes(box));
+    assert.deepEqual(paths.sort(), ['/a.m3u8', '/a.ts', '/v.m3u8', '/v.ts']);
+  });
+  await t.test('rejects untrusted segment after a trusted playlist', async () => {
+    await assert.rejects(run('tls'), /tls_failed/);
+    assert.equal(tunnels, 2);
+    assert.deepEqual(paths, ['/v.m3u8']);
+  });
+  await t.test('lost tunnel during second segment stops the current FFmpeg', async () => {
+    await assert.rejects(run('drop'), /source_failed/);
+    assert.deepEqual(paths, ['/v.m3u8', '/v.ts', '/drop.ts']);
+    assert.equal(tunnels, 1);
+  });
+  await t.test('first refusal stops FFmpeg without retry', async () => {
+    await assert.rejects(run('refused'), /source_refused/);
+    assert.deepEqual(paths, ['/v.m3u8', '/v.ts']);
+  });
+  await t.test('unavailable SOCKS fails closed at startup', async () => {
+    await assert.rejects(run('offline'), /source_failed/);
+    assert.deepEqual(paths, []);
+  });
   assert.equal(direct, 0);
 });
