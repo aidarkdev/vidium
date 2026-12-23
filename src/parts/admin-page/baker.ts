@@ -2,7 +2,8 @@ import { getRecentJobs } from '../../queue/repository.ts';
 import { readDiskStatus } from '../../storage/disk-status.ts';
 import { readProxyStatus } from '../../lib/proxy-status.ts';
 import { listUsers } from '../../lib/auth/auth.ts';
-import { getAllChannels } from '../../catalog/channels.ts';
+import { getAdminChannels } from '../../catalog/channels.ts';
+import { liveSettings } from '../../catalog/live.ts';
 import { getPlayStatsRows } from '../../lib/play-stats.ts';
 import {
   getDownloadedVideos,
@@ -30,7 +31,11 @@ export function bakeAdminPage(ctx: AdminBakeContext): {
       title,
       jobs: getRecentJobs(200),
       users: listUsers(),
-      channels: getAllChannels(),
+      channels: getAdminChannels(),
+      ...liveSettings(),
+      liveHeightSaving: false,
+      liveLimitLabel: t(lang, 'admin.live.limit'),
+      liveCurrentLabel: t(lang, 'admin.live.current'),
       shortsCleanerEnabled: shortsCleanerEnabled(),
       shortsCleanerSaving: false,
       shortsCleanerLabel: t(lang, 'admin.shorts_cleaner'),
@@ -108,6 +113,7 @@ export function bakeAdminPage(ctx: AdminBakeContext): {
         autoAudio: t(lang, 'admin.col.auto_audio'),
         guestVisible: t(lang, 'admin.col.guest_visible'),
         rss: t(lang, 'admin.col.rss'),
+        live: t(lang, 'admin.col.live'),
         login: t(lang, 'admin.col.login'),
         admin: t(lang, 'admin.col.admin'),
         video: t(lang, 'admin.col.video'),

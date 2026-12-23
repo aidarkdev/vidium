@@ -63,8 +63,38 @@ db.exec(`
     auto_download_video INTEGER NOT NULL DEFAULT 0,
     auto_download_audio INTEGER NOT NULL DEFAULT 0,
     guest_visible      INTEGER NOT NULL DEFAULT 0,
-    rss_enabled        INTEGER NOT NULL DEFAULT 1
+    rss_enabled        INTEGER NOT NULL DEFAULT 1,
+    live_enabled       INTEGER NOT NULL DEFAULT 0 CHECK(live_enabled IN (0,1))
   );
+
+  CREATE TABLE IF NOT EXISTS live_settings (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    max_height INTEGER NOT NULL DEFAULT 360 CHECK(max_height IN (360,480))
+  ) STRICT;
+  INSERT OR IGNORE INTO live_settings (id) VALUES (1);
+
+  -- Live timestamps are Unix milliseconds. A missing cache row means unknown.
+  CREATE TABLE IF NOT EXISTS channel_live_status (
+    channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK(status IN ('checking','live','offline','error')),
+    check_started_at INTEGER NOT NULL,
+    checked_at INTEGER,
+    youtube_id TEXT,
+    title TEXT
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS live_state (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    channel_id INTEGER REFERENCES channels(id),
+    title TEXT,
+    actual_height INTEGER CHECK(actual_height > 0),
+    status TEXT NOT NULL DEFAULT 'idle',
+    generation INTEGER NOT NULL DEFAULT 0 CHECK(generation >= 0),
+    page_active_at INTEGER,
+    player_active_at INTEGER,
+    worker_fresh_until INTEGER
+  ) STRICT;
+  INSERT OR IGNORE INTO live_state (id) VALUES (1);
 
   CREATE TABLE IF NOT EXISTS channel_tags (
     channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
@@ -201,6 +231,13 @@ if (!hasColumn('channels', 'guest_visible')) {
 if (!hasColumn('channels', 'rss_enabled')) {
   db.exec('ALTER TABLE channels ADD COLUMN rss_enabled INTEGER NOT NULL DEFAULT 1');
 }
+
+immediate(() => {
+  if (!hasColumn('channels', 'live_enabled')) {
+    db.exec(`ALTER TABLE channels ADD COLUMN live_enabled INTEGER NOT NULL DEFAULT 0
+             CHECK(live_enabled IN (0,1))`);
+  }
+});
 
 if (!hasColumn('videos', 'chapters_json')) {
   db.exec(`ALTER TABLE videos ADD COLUMN chapters_json TEXT NOT NULL DEFAULT '[]'`);

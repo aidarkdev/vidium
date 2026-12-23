@@ -183,6 +183,7 @@ export function channelsHead(s) {
     <th>${htmlEscape(s.autoAudio)}</th>
     <th>${htmlEscape(s.guestVisible)}</th>
     <th>${htmlEscape(s.rss)}</th>
+    <th>${htmlEscape(s.live)}</th>
     <th>${htmlEscape(s.actions)}</th>
   </tr>`;
 }
@@ -321,6 +322,15 @@ function channelRow(channel, state) {
       }
     </td>
     <td>
+      ${
+        channel.id === 1
+          ? ''
+          : `<input type="checkbox" data-action="admin-channel-live"
+        aria-label="${htmlEscape(state.cols.live)}: ${htmlEscape(label)}" data-channel-id="${channel.id}"
+        ${channel.liveEnabled ? 'checked' : ''} ${channel.liveSaving ? 'disabled' : ''}>`
+      }
+    </td>
+    <td>
       <button
         class="btn admin-btn"
         type="submit"
@@ -333,7 +343,7 @@ function channelRow(channel, state) {
 }
 
 export function renderChannels(state) {
-  return rows(state.channels, (channel) => channelRow(channel, state), state.empty, 9);
+  return rows(state.channels, (channel) => channelRow(channel, state), state.empty, 10);
 }
 
 function jobRow(job, state) {
@@ -462,6 +472,14 @@ export default function template(state) {
         ${htmlEscape(state.shortsCleanerLabel)}
       </label>
       <p>${htmlEscape(state.shortsCleanerHint)}</p>
+    </section>
+    <section class="admin-section">
+      <label>${htmlEscape(state.liveLimitLabel)}
+        <select data-ref="liveHeight" data-action="admin-live-height">
+          ${[360, 480].map((height) => `<option value="${height}" ${height === state.maxHeight ? 'selected' : ''}>${height}p</option>`).join('')}
+        </select>
+      </label>
+      <p>${htmlEscape(state.liveCurrentLabel)}: <span data-ref="actualHeight">${state.actualHeight ? `${state.actualHeight}p` : '—'}</span></p>
     </section>
     <div data-ref="channels">
       ${table(state.sections.channels, channelsHead(state.cols), renderChannels(state), 'admin-channels', state.contentsLink)}

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { checkCsrf, json, readJsonObject, requireAdminApi } from '../../lib/http.ts';
 import { addChannel } from '../../catalog/add-channel.ts';
 import { MANUAL_CHANNEL_ID } from '../../catalog/manual-channel.ts';
+import { liveSettings, saveLiveHeight, setChannelLiveEnabled } from '../../catalog/live.ts';
 import { parseChannelUrl } from '../../lib/validation.ts';
 import { deleteTag, moveTag as moveTagOrder, normalizeChannelTags } from '../../catalog/tags.ts';
 import {
@@ -131,6 +132,37 @@ export async function handleSetChannelRssEnabled(
 
   const saved = setChannelRssEnabled(data.channelId, data.enabled);
   json(res, 200, { ok: true, saved, enabled: data.enabled });
+}
+
+export async function handleSetChannelLiveEnabled(req: IncomingMessage, res: ServerResponse) {
+  if (!requireAdminApi(req, res) || !checkCsrf(req, res)) return;
+  const data = await readJsonObject(req, res);
+  if (!data) return;
+  const { channelId, enabled } = data;
+  if (
+    Object.keys(data).length !== 2 ||
+    !isEditableChannelId(channelId) ||
+    !Number.isSafeInteger(channelId) ||
+    typeof enabled !== 'boolean'
+  ) {
+    return json(res, 400, { error: 'invalid request' });
+  }
+  if (!setChannelLiveEnabled(channelId, enabled)) {
+    return json(res, 404, { error: 'channel not found' });
+  }
+  json(res, 200, { ok: true, enabled, actualHeight: liveSettings().actualHeight });
+}
+
+export async function handleSetLiveSettings(req: IncomingMessage, res: ServerResponse) {
+  if (!requireAdminApi(req, res) || !checkCsrf(req, res)) return;
+  const data = await readJsonObject(req, res);
+  if (!data) return;
+  const { maxHeight } = data;
+  if (Object.keys(data).length !== 1 || (maxHeight !== 360 && maxHeight !== 480)) {
+    return json(res, 400, { error: 'invalid request' });
+  }
+  saveLiveHeight(maxHeight);
+  json(res, 200, { ok: true, maxHeight });
 }
 
 export async function handleReorderChannel(

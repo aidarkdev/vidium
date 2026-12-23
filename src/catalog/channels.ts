@@ -38,7 +38,7 @@ const stmtSetDisplayName = db.prepare(`UPDATE channels SET display_name = ? WHER
 const stmtGetAll = db.prepare(
   `SELECT c.id, c.name, c.display_name, c.url, c.youtube_channel_id, c.sort_order,
           c.auto_download_video, c.auto_download_audio, c.guest_visible, c.rss_enabled,
-          COALESCE(GROUP_CONCAT(ct.tag, ','), '') AS tags
+          c.live_enabled, COALESCE(GROUP_CONCAT(ct.tag, ','), '') AS tags
    FROM channels c
    LEFT JOIN channel_tags ct ON ct.channel_id = c.id
    GROUP BY c.id
@@ -168,6 +168,13 @@ export function setChannelRssEnabled(channelId: number, enabled: boolean): boole
 
 export function getAllChannels(): Channel[] {
   return (stmtGetAll.all() as RawChannel[]).map(toChannel);
+}
+
+export function getAdminChannels() {
+  return (stmtGetAll.all() as (RawChannel & { live_enabled: number })[]).map((row) => ({
+    ...toChannel(row),
+    liveEnabled: row.live_enabled === 1,
+  }));
 }
 
 export function getGuestVisibleChannels(): Channel[] {

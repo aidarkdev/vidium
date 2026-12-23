@@ -1903,6 +1903,46 @@ browserTest(
 );
 
 browserTest(
+  'admin live controls restore failed saves and allow retry without losing tag edits',
+  async (page) => {
+    const requests = [];
+    const dialogs = [];
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.message());
+      return dialog.accept();
+    });
+    for (const path of ['/api/channel/live-enabled', '/api/admin/live/settings']) {
+      let fail = true;
+      await page.route(`**${path}`, async (route) => {
+        requests.push(route.request().postDataJSON());
+        const status = fail ? 500 : 200;
+        fail = false;
+        await route.fulfill({ status, json: { ok: status === 200, actualHeight: 240 } });
+      });
+    }
+    await mountAdmin(page);
+    const live = page.locator('[data-action="admin-channel-live"]');
+    const height = page.locator('[data-action="admin-live-height"]');
+    const tags = page.locator('tr[data-channel-id="2"] input[name="tags"]');
+    await tags.fill('unsaved');
+    for (const enabled of [false, true]) {
+      await live.click();
+      await page.waitForSelector('[data-action="admin-channel-live"]:enabled');
+      assert.equal(await live.isChecked(), enabled);
+      await height.selectOption('480');
+      await page.waitForSelector('[data-action="admin-live-height"]:enabled');
+      assert.equal(await height.inputValue(), enabled ? '480' : '360');
+      assert.equal(await page.locator('[data-ref="actualHeight"]').textContent(), '240p');
+      assert.equal(await tags.inputValue(), 'unsaved');
+    }
+    assert.equal(dialogs.length, 2);
+    const writes = [{ channelId: 2, enabled: true }, { maxHeight: 480 }];
+    assert.deepEqual(requests, [...writes, ...writes]);
+    assert.equal((await partState(page, 'admin-page')).channels[0].liveEnabled, true);
+  },
+);
+
+browserTest(
   'admin cleaner switch disables while saving and restores the confirmed value on failure',
   async (page) => {
     let release;

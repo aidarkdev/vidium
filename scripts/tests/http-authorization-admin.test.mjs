@@ -19,6 +19,8 @@ const ADMIN_APIS = [
   '/api/channel/auto-download',
   '/api/channel/guest-visible',
   '/api/channel/rss-enabled',
+  '/api/channel/live-enabled',
+  '/api/admin/live/settings',
   '/api/admin/shorts-cleaner',
   '/api/admin/worker-limits',
   '/api/channel/reorder',
@@ -184,6 +186,73 @@ test('worker limits are admin only, strict, atomic, and separate from processing
     assert.deepEqual((await get()).limits, limits);
   }
   await post({ media_slots: 3, thumbnail_slots: 0, ytdlp_limit: 1 }, 200);
+});
+
+test('live settings validate exact fields, preserve other settings and invalidate only the disabled stream', async () => {
+  const admin = h.seedUser({ role: 'admin' });
+  const cookie = h.sessionCookie(admin, { lang: 'en' }).header;
+  const page = async (header = cookie) =>
+    h.parseBaked(await h.readHtml(await h.noOrigin('/admin', { cookie: header })))['admin-page'];
+  const post = async (path, json, status = 200) =>
+    h.readJson(await h.sameOrigin(path, { method: 'POST', cookie, json }), status);
+  const toggle = '/api/channel/live-enabled';
+  const settings = '/api/admin/live/settings';
+  const channelId = h.seedChannel({ guestVisible: true, rssEnabled: false }).id;
+  const channel = () => ({ ...h.db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId) });
+  const before = channel();
+  assert.equal(before.live_enabled, 0);
+  for (const json of [
+    { channelId: 1, enabled: true },
+    { channelId: String(channelId), enabled: true },
+    { channelId: 2.5, enabled: true },
+    { channelId, enabled: 1 },
+    { channelId, enabled: true, extra: false },
+  ])
+    await post(toggle, json, 400);
+  await post(toggle, { channelId: 999, enabled: true }, 404);
+  for (const maxHeight of [null, 720, '480', true, [360]]) await post(settings, { maxHeight }, 400);
+  await post(settings, { maxHeight: 480, extra: true }, 400);
+  assert.deepEqual(channel(), before);
+  assert.equal((await page()).maxHeight, 360);
+  await post(toggle, { channelId, enabled: true });
+  assert.deepEqual(channel(), { ...before, live_enabled: 1 });
+  h.db
+    .prepare(
+      `INSERT INTO channel_live_status(channel_id,status,check_started_at) VALUES (?,'live',1)`,
+    )
+    .run(channelId);
+  h.db
+    .prepare(`UPDATE live_state SET channel_id=?, status='live', generation=9, actual_height=240,
+    page_active_at=10, player_active_at=11, worker_fresh_until=?`)
+    .run(channelId, Date.now() + 60000);
+  await post(settings, { maxHeight: 480 });
+  await post(toggle, { channelId: h.seedChannel({ name: 'other' }).id, enabled: false });
+  const state = await page();
+  assert.equal(state.channels.find((item) => item.id === channelId).liveEnabled, true);
+  assert.equal(state.maxHeight, 480);
+  assert.equal(state.actualHeight, 240);
+  assert.equal(state.cols.live, 'Live');
+  h.db.exec('UPDATE live_state SET worker_fresh_until=1');
+  const ru = await page(h.sessionCookie(admin, { lang: 'ru' }).header);
+  assert.equal(ru.cols.live, 'Эфир');
+  assert.equal(ru.actualHeight, null);
+  await post(toggle, { channelId, enabled: false });
+  assert.deepEqual(channel(), before);
+  assert.equal(h.db.prepare('SELECT * FROM channel_live_status').get(), undefined);
+  assert.deepEqual(
+    { ...h.db.prepare('SELECT * FROM live_state').get() },
+    {
+      id: 1,
+      generation: 10,
+      status: 'idle',
+      channel_id: null,
+      title: null,
+      actual_height: null,
+      page_active_at: 10,
+      player_active_at: null,
+      worker_fresh_until: null,
+    },
+  );
 });
 
 test('global cleaner switch persists strict admin booleans and is baked in both languages', async () => {
