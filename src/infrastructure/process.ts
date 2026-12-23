@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 
 interface ProcessOptions {
+  env?: Record<string, string>;
   signal?: AbortSignal;
   graceMs?: number;
 }
@@ -18,6 +19,7 @@ export function startProcess(binary: string, args: string[], options: ProcessOpt
   const grouped = process.platform === 'linux';
   const child = spawn(binary, args, {
     detached: grouped,
+    env: options.env,
     shell: false,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

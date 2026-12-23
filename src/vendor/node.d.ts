@@ -15,7 +15,14 @@ interface FetchResponse {
 
 declare function fetch(url: string, init?: Record<string, unknown>): Promise<FetchResponse>;
 
+declare class AbortController {
+  signal: AbortSignal;
+  abort(): void;
+}
+
 declare class AbortSignal {
+  static any(signals: AbortSignal[]): AbortSignal;
+  readonly aborted: boolean;
   static timeout(ms: number): AbortSignal;
   throwIfAborted(): void;
   addEventListener(event: 'abort', listener: () => void, options: { once: boolean }): void;
@@ -36,6 +43,8 @@ declare function setInterval(handler: () => void, timeout?: number): unknown;
 declare function clearInterval(id: unknown): void;
 
 declare const process: {
+  stdin: NodeJS.ReadableStream;
+  exitCode: number;
   env: Record<string, string | undefined>;
   argv: string[];
   execPath: string;
@@ -80,6 +89,13 @@ interface ImportMeta {
 }
 
 // ── node:module ───────────────────────────────────────────────────────────────
+
+declare module 'node:readline' {
+  export function createInterface(options: { input: NodeJS.ReadableStream }): {
+    on(event: 'line', listener: (line: string) => void): void;
+    close(): void;
+  };
+}
 
 declare module 'node:module' {
   // biome-ignore lint/suspicious/noExplicitAny: dynamic require returns unknown types
@@ -144,6 +160,7 @@ declare module 'node:child_process' {
     command: string,
     args?: string[],
     options?: {
+      env?: Record<string, string>;
       detached: boolean;
       shell: false;
       stdio: ['ignore', 'pipe', 'pipe'];

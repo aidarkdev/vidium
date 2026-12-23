@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setImmediate, setTimeout } from 'node:timers/promises';
+import { acquireWorkerLock } from '../../src/queue/worker-lock.ts';
+import { createHttpHarness } from './http-test-helpers.mjs';
+
+const video = execFileSync('ffmpeg', [
+  '-v',
+  'error',
+  '-f',
+  'lavfi',
+  '-i',
+  'color=s=160x90:r=25',
+  '-f',
+  'lavfi',
+  '-i',
+  'sine=r=48000',
+  '-t',
+  '2',
+  '-c:v',
+  'libx264',
+  '-g',
+  '25',
+  '-c:a',
+  'aac',
+  '-video_track_timescale',
+  '90000',
+  '-movflags',
+  '+delay_moov+frag_keyframe+default_base_moof+skip_trailer',
+  '-f',
+  'mp4',
+  'pipe:1',
+]);
+const h = await createHttpHarness('restream', {
+  YTDLP_PROXY: 'socks5h://127.0.0.1:1',
+  PROXY_STATUS_PATH: '/unused',
+});
+const { db } = h;
+const { createLiveWorker } = await import('../../src/live-worker.ts');
+const { setChannelLiveEnabled, recordLiveActivity, saveLiveHeight } = await import(
+  '../../src/catalog/live.ts'
+);
+const state = () => db.prepare('SELECT * FROM live_state').get();
+const [a, b, c] = ['one', 'two', 'three'].map((name) => {
+  const { id } = h.seedChannel({ name });
+  setChannelLiveEnabled(id, true);
+  return id;
+});
+test.after(h.close);
+
+function viewer() {
+  return Object.assign(new EventEmitter(), {
+    writableLength: 0,
+    writeHead() {},
+    write() {},
+    destroy() {
+      this.destroyed = true;
+    },
+  });
+}
+
+function fixture(t, resolve = async (url, limit) => ({ title: url, height: limit - 120 })) {
+  const runs = [];
+  const worker = createLiveWorker(resolve, (source, signal, push) => {
+    const exit = Promise.withResolvers();
+    runs.push({ source, signal, push, exit });
+    return exit.promise;
+  });
+  t.after(() => {
+    const done = worker.stop();
+    for (const run of runs) run.exit.resolve();
+    return done;
+  });
+  return { worker, runs };
+}
+
+test('one owner, one remux, last selection wins during slow termination', async (t) => {
+  t.after(() => {
+    saveLiveHeight(360);
+    setChannelLiveEnabled(c, true);
+  });
+  const ordinary = acquireWorkerLock(process.env.DB_PATH);
+  t.after(() => ordinary.close());
+  const { worker, runs } = fixture(t);
+  assert.throws(() => createLiveWorker(), /another worker/);
+  assert.equal(worker.select(1), null);
+  const first = worker.select(a);
+  assert.equal(worker.select(a), first);
+  await setImmediate();
+  const [old] = runs;
+  old.push(video.subarray(0, video.indexOf('moof') - 4));
+  assert.equal(state().status, 'starting');
+  const res = viewer();
+  assert.equal(worker.join(first, res), 0);
+  old.push(video.subarray(video.indexOf('moof') - 4));
+  assert.equal(state().actual_height, 240);
+  assert.equal(state().status, 'live');
+  assert.ok(worker.join(first, res) > 0);
+  saveLiveHeight(480);
+  assert.equal(worker.select(a), first);
+  assert.equal(state().actual_height, 240);
+  const second = worker.select(b);
+  const last = worker.select(c);
+  assert(first < second && second < last);
+  assert(res.destroyed && old.signal.aborted);
+  old.push(video);
+  await setImmediate();
+  assert.equal(runs.length, 1);
+  old.exit.reject(new Error('late exit'));
+  await setImmediate();
+  assert.equal(runs.length, 2);
+  runs[1].push(video);
+  assert.equal(state().channel_id, c);
+  assert.match(state().title, /@three$/);
+  assert.equal(state().actual_height, 360);
+  assert.equal(worker.join(first, viewer()), 0);
+  const current = viewer();
+  assert.ok(worker.join(last, current) > 0);
+  setChannelLiveEnabled(c, false);
+  runs[1].push(video);
+  assert(current.destroyed && runs[1].signal.aborted);
+  assert.throws(() => createLiveWorker(), /another worker/);
+  runs[1].exit.resolve();
+  assert.equal(await worker.done, 'idle');
+  assert.equal(state().generation, last + 1);
+  const restart = fixture(t).worker;
+  assert.equal(restart.select(c), null);
+  assert.ok(restart.select(a) > last + 1);
+});
+
+test('late metadata cannot launch FFmpeg; disablement cancels startup without data', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  const pending = Promise.withResolvers();
+  const { worker, runs } = fixture(t, async (url) => {
+    if (url.endsWith('@one')) return pending.promise;
+    return { title: 'selected', height: 360 };
+  });
+  worker.select(a);
+  worker.select(b);
+  pending.resolve({ title: 'stale', height: 360 });
+  await setImmediate();
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].source.title, 'selected');
+  assert.equal(state().channel_id, b);
+  setChannelLiveEnabled(b, false);
+  t.mock.timers.tick(1000);
+  assert(runs[0].signal.aborted);
+  runs[0].exit.reject(new Error('cancelled'));
+  await worker.done;
+  assert.equal(state().status, 'idle');
+  setChannelLiveEnabled(b, true);
+});
+
+test('60 seconds from acceptance or playback heartbeat, independent of page activity', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  for (const playing of [false, true]) {
+    const { worker, runs } = fixture(t);
+    const gen = worker.select(a);
+    t.mock.timers.tick(30000);
+    await setImmediate();
+    const [run] = runs;
+    run.push(video);
+    const res = viewer();
+    assert.ok(worker.join(gen, res) > 0);
+    t.mock.timers.tick(29000);
+    recordLiveActivity(true, playing);
+    if (playing) t.mock.timers.tick(59000);
+    assert.equal(state().status, 'live');
+    assert.ok(state().worker_fresh_until > Date.now());
+    t.mock.timers.tick(1000);
+    assert(run.signal.aborted && res.destroyed);
+    run.exit.resolve();
+    await worker.done;
+    assert.equal(state().status, 'idle');
+    assert.equal(state().worker_fresh_until, null);
+    assert.ok(state().page_active_at);
+  }
+});
+
+test('truncated EOF releases ownership without retry', async (t) => {
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await setImmediate();
+  runs[0].push(video.subarray(0, 10));
+  runs[0].exit.resolve();
+  assert.equal(await worker.done, 'error');
+  assert.equal(state().status, 'error');
+  assert.equal(runs.length, 1);
+});
+
+test('CLI SIGTERM drains the actual child group while a normal download completes', async (t) => {
+  const bin = join(h.temporaryDirectory, 'bin');
+  const pidPath = join(bin, 'pid');
+  await writeFile(
+    join(bin, 'yt-dlp'),
+    `#!/bin/sh
+case "$*" in
+  *--flat-playlist*) echo '{"entries":[{"id":"livevideo01","live_status":"is_live"}]}' ;;
+  *--dump-json*) echo '{"id":"livevideo01","live_status":"is_live","title":"News","formats":[{"protocol":"m3u8","url":"https://example.org/live","height":360,"vcodec":"avc1.4","acodec":"mp4a.40.2"}]}' ;;
+  *--merge-output-format*) echo 123 ;;
+  *) exit 1 ;;
+esac
+`,
+  );
+  await writeFile(
+    join(bin, 'ffmpeg'),
+    `#!/bin/sh
+echo $$ > "${pidPath}"
+exec sleep 30
+`,
+    { mode: 0o755 },
+  );
+  const child = spawn(process.execPath, ['src/live-worker.ts']);
+  t.after(() => child.kill());
+  const closed = once(child, 'close');
+  child.stdin.write(`${a}\n`);
+  const [reply] = await once(child.stdout, 'data');
+  assert.equal(JSON.parse(reply).generation, state().generation);
+  for (let i = 0; i < 200; i++) {
+    if (await readFile(pidPath).catch(() => null)) break;
+    await setTimeout(20);
+  }
+  const pid = Number(await readFile(pidPath, 'utf8'));
+  const { downloadVideo } = await import('../../src/infrastructure/ytdlp.ts');
+  assert.equal(await downloadVideo('fakevideo01', h.mediaDirectory), 123);
+  assert(process.kill(pid, 0));
+  child.kill('SIGTERM');
+  assert.deepEqual(await closed, [0, null]);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal(state().status, 'idle');
+});

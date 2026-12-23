@@ -366,8 +366,8 @@ Only SQLite writes roll back together. Network calls, file publication and audio
 remux happen outside this transaction. The worker publishes `ready` before
 best-effort chapter lookup; a chapter failure still completes the job.
 
-Only the worker invokes yt-dlp and reads its cookie
-file setting. The HTTP process does not import the process or yt-dlp adapters.
+Only worker processes invoke yt-dlp and read its cookie file setting. The HTTP
+process does not import the process or yt-dlp adapters.
 
 ### yt-dlp executors
 
@@ -407,6 +407,31 @@ older copies, even if it disappears before another slot runs. Each private
 successful process run. Missing or malformed seeds do not invalidate working
 copies. Without a usable jar or seed the call fails with a fixed diagnostic
 rather than silently running anonymously.
+
+### Standalone live worker (stage 07)
+
+`src/live-worker.ts` is a manual staging entry point. Run it only in the
+[isolated test environment](live/02-source.md#как-повторить) with a local
+SOCKS5 proxy. There is no automatic startup or public stream route. The
+canonical database path plus `.live-lock` excludes a second live worker
+independently of `.worker-lock`. Keep both lock files in place. After a crash
+verify that the old process group has exited before starting another worker.
+
+The live process runs at most one additional yt-dlp outside the queue's
+`ytdlp_limit` and cooldown. It uses `live.txt`, `live.txt.sha256` and
+`live-seed.sha256` in the same private cookie directory. Neither worker may
+borrow a jar from the other. Rotate the seed atomically and leave it available
+until both workers have observed it. Stop both workers before removing jars.
+
+Each accepted change increments `live_state.generation` in SQLite and samples
+the saved height limit. `starting` becomes `live` once the buffer can serve a
+keyframe. The worker checks ownership on data and every second, refreshing
+`worker_fresh_until` for five seconds. A switch closes viewers immediately
+and waits for child cleanup before starting the latest selection. The grace
+period is 60 seconds from acceptance or the last playback heartbeat. Page
+activity does not extend it. Timeout, normal EOF and shutdown leave `idle`;
+source failure leaves `error`. Neither resets the generation. See the
+[command interface and verification](live/07-worker.md#результат).
 
 ### Manual video registration
 

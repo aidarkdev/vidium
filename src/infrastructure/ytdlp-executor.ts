@@ -103,7 +103,7 @@ function idleJar(path: string, generation: string) {
   }
 }
 
-function prepare(slot: Slot, dbPath: string, source: string) {
+function prepare(slot: Slot | 'live', dbPath: string, source: string) {
   const root = join(dirname(dbPath), 'ytdlp-cookies');
   mkdirSync(root, { recursive: true, mode: 0o700 });
   if (!lstatSync(root).isDirectory()) throw new Error('unsafe cookie directory');
@@ -113,7 +113,8 @@ function prepare(slot: Slot, dbPath: string, source: string) {
   chmodSync(dir, 0o700);
   const seed = readSeed(source, dir);
   // Remember rotation even if the seed disappears before the other slot runs.
-  const marker = join(dir, 'seed.sha256');
+  // The live worker owns a separate lock. Neither process can see the other's busy set.
+  const marker = join(dir, slot === 'live' ? 'live-seed.sha256' : 'seed.sha256');
   const previous = privateFile(marker)?.toString('utf8');
   const generation = seed ? createHash('sha256').update(seed).digest('hex') : previous;
   if (!generation) throw new Error('no cookie generation');
@@ -121,7 +122,7 @@ function prepare(slot: Slot, dbPath: string, source: string) {
   const stamp = `${path}.sha256`;
   if (!currentJar(path, generation)) {
     let replacement: Buffer | undefined;
-    for (const peer of slots) {
+    for (const peer of slot === 'live' ? [] : slots) {
       if (peer === slot) continue;
       replacement = idleJar(join(dir, `${peer}.txt`), generation);
       if (replacement) break;
@@ -150,7 +151,7 @@ function cookieOperation<T>(operation: () => T) {
 }
 
 /** One instance per slot in the single worker. Hold the slot through child cleanup. */
-export function createExecutor(slot: Slot, dbPath: string, source: string) {
+export function createExecutor(slot: Slot | 'live', dbPath: string, source: string) {
   let tail = Promise.resolve();
   return function execute(run: (cookies?: string) => Promise<string>) {
     const result = tail.then(async () => {

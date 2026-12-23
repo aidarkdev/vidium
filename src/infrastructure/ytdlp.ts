@@ -10,7 +10,7 @@ import type { VideoChapter, VideoEntry } from '../catalog/video-types.ts';
 import { config } from '../config.ts';
 import { isValidVideoId, parseChannelUrl, parseDate } from '../lib/validation.ts';
 import { runProcess } from './process.ts';
-import { createRegistry, type MediaSlot } from './ytdlp-executor.ts';
+import { createExecutor, createRegistry, type MediaSlot } from './ytdlp-executor.ts';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -103,11 +103,13 @@ function invoke(
   args: string[],
   limits: typeof download | typeof crawl,
   onPartial?: (classification: string) => void,
+  signal?: AbortSignal,
 ) {
   return runProcess('yt-dlp', [...baseArgs(cookies), ...args], {
     ...limits,
     classifyStderr,
     onPartial,
+    signal,
   });
 }
 
@@ -238,7 +240,12 @@ export async function fetchChapters(
 
 export class LiveCheckCancelled extends Error {}
 
-async function inspectStreams(cookies: string | undefined, name: string, current: () => boolean) {
+async function inspectStreams(
+  cookies: string | undefined,
+  name: string,
+  current: () => boolean,
+  signal?: AbortSignal,
+) {
   const args = ['--skip-download', '--no-cache-dir', '--retries', '0', '--extractor-retries', '0'];
   const raw = await invoke(
     cookies,
@@ -251,6 +258,8 @@ async function inspectStreams(cookies: string | undefined, name: string, current
       `https://www.youtube.com/@${encodeURIComponent(name)}/streams`,
     ],
     metadata,
+    undefined,
+    signal,
   );
   const { entries } = parseOutput(raw);
   if (!Array.isArray(entries) || entries.length > 20) throw new Error('invalid streams');
@@ -274,6 +283,8 @@ async function inspectStreams(cookies: string | undefined, name: string, current
       ...urls,
     ],
     metadata,
+    undefined,
+    signal,
   );
   if (!details.trim() || details.trim().split('\n').length !== urls.length)
     throw new Error('incomplete metadata');
@@ -287,6 +298,24 @@ export async function fetchLiveStream(channelUrl: string, current: () => boolean
   const details = await registry.execute('catalog', (cookies) =>
     inspectStreams(cookies, channel.name, current),
   );
+  const newest = newestStream(details);
+  return newest && { youtubeId: newest.id, title: newest.title };
+}
+
+const live = createExecutor('live', config.DB_PATH, source);
+
+export async function resolveLiveStream(channelUrl: string, signal: AbortSignal) {
+  const channel = parseChannelUrl(channelUrl);
+  if (!channel) throw new Error('invalid channel');
+  const details = await live((cookies) =>
+    inspectStreams(cookies, channel.name, () => !signal.aborted, signal),
+  );
+  const stream = newestStream(details);
+  if (!stream) throw new Error('no_live');
+  return stream;
+}
+
+function newestStream(details: string) {
   if (!details) return null;
   const videos = details.trim().split('\n').map(parseOutput);
   const active = videos.filter((video) => video.live_status === 'is_live');
@@ -302,7 +331,11 @@ export async function fetchLiveStream(channelUrl: string, current: () => boolean
     throw new Error('unknown_start_time');
   }
   if (!isValidVideoId(newest.id)) throw new Error('invalid stream');
-  return { youtubeId: newest.id, title: typeof newest.title === 'string' ? newest.title : '' };
+  return {
+    id: newest.id,
+    title: typeof newest.title === 'string' ? newest.title : '',
+    formats: newest.formats,
+  };
 }
 
 /** Crawl a channel playlist (metadata only, no download). */

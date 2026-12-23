@@ -235,6 +235,36 @@ test('executors serialize per slot, persist separate updates and rotate from a r
   assert.equal(await media(read), jar('rotated'));
 });
 
+test('live and media workers never donate jars across processes and rotate independently', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vidium-live-slot-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'seed');
+  const db = join(dir, 'db');
+  const live = createExecutor('live', db, source);
+  const media = createExecutor('media-1', db, source);
+  const read = (path) => readFile(path, 'utf8');
+  await writeFile(source, jar('first'));
+  await media((path) => writeFile(path, jar('media')));
+  await unlink(source);
+  await assert.rejects(live(read), /cookies unavailable/);
+  await writeFile(source, jar('first'));
+  await media(async (path) => {
+    assert.equal(await read(path), jar('media'));
+    await live(async (livePath) => {
+      assert.equal(await read(livePath), jar('first'));
+      await writeFile(livePath, jar('live'));
+    });
+    await writeFile(source, jar('second'));
+    assert.equal(await live(read), jar('second'));
+    assert.equal(await read(path), jar('media'));
+  });
+  assert.equal(await media(read), jar('second'));
+  await unlink(source);
+  await unlink(join(dir, 'ytdlp-cookies', 'media-1.txt'));
+  await assert.rejects(media(read), /cookies unavailable/);
+  assert.equal(await live(read), jar('second'));
+});
+
 test('offline recovery uses an idle peer only, never a busy or malformed jar', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vidium-offline-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

@@ -34,7 +34,7 @@
 `/usr/local/bin/yt-dlp` 2026.12.12 два зрителя смотрели общий поток со звуком
 в 360p и 480p. В обоих запусках пройден прежний рубеж 30 с без 403.
 Стенд в репозитории: `yt-dlp -J` получает метаданные через SOCKS5.
-[Шлюз](../../scripts/live-hls.mjs) загружает плейлисты и сегменты по HTTPS
+[Шлюз](../../src/infrastructure/live-hls.js) загружает плейлисты и сегменты по HTTPS
 через CONNECT → SOCKS5. Node проверяет цепочку сертификатов и имя хоста.
 FFmpeg получает только локальные URL и выдаёт до 90 с fMP4 с `-c copy`.
 Поддержаны простые медиаплейлисты MPEG-TS. Редиректы, ключи, вложенные
@@ -336,7 +336,7 @@ HTTP-запроса сегмента. Отдельно обрывает дейс
 
 ```bash
 set -o pipefail
-tar cf - scripts/live-source.mjs scripts/live-hls.mjs src/infrastructure/http-socks-proxy.ts |
+tar cf - scripts/live-source.mjs src/infrastructure/live-hls.js src/infrastructure/http-socks-proxy.ts |
   ssh -T orange-vps 'systemd-run --wait --pipe --collect -p User=vidium \
     -p PrivateTmp=yes -p IPAddressDeny=any -p IPAddressAllow=localhost \
     -p "RestrictAddressFamilies=AF_INET AF_INET6" -p LimitCORE=0 \
