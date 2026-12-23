@@ -8,13 +8,62 @@
 
 .live-player {
   display: grid;
-  align-content: center;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto auto;
   gap: 0.5rem;
   text-align: center;
-  aspect-ratio: 16 / 9;
   background: var(--surface-panel-bg);
   border-radius: var(--radius-lg);
   padding: 1rem;
+}
+
+.live-player video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 65vh;
+  background: black;
+}
+
+.live-player:fullscreen video {
+  height: 100%;
+  max-height: none;
+}
+
+.live-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.live-controls input {
+  vertical-align: middle;
+  width: 7rem;
+}
+
+.live-page .btn {
+  background: var(--surface-control-bg);
+  border-color: var(--border-control);
+  color: var(--text-primary);
+}
+
+.live-controls [data-action="toggle"] {
+  background: var(--primary-action-bg);
+  color: var(--text-strong);
+}
+
+.live-page .btn:disabled {
+  opacity: var(--opacity-control-disabled);
+  cursor: default;
+}
+
+.live-page .btn:enabled:hover {
+  border-color: var(--border-hover);
+}
+
+.live-page li button {
+  margin-inline-start: 0.75rem;
 }
 
 .live-page ul {
