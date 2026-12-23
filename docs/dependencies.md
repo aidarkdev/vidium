@@ -81,6 +81,11 @@ Default answer for convenience libraries is no.
 
 ## yt-dlp Updates
 
+The current pin is [2026.12.12](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12).
+The Linux x64 binary on the VPS matched the release checksum and passed the
+[360p and 480p live HLS checks](live/02-source.md#результат). The previous
+2026.07.04 build returned HTTP 403 on live segments during testing.
+
 Do not use yt-dlp self-update in production. Updates should be explicit: review the upstream release, update `YTDLP_VERSION` and `YTDLP_SHA256` in `scripts/setup/dependency-versions.sh`, deploy the setup files, run `scripts/setup/install-dependencies.sh`, and restart `vidium-worker`.
 
 ## Node.js Updates

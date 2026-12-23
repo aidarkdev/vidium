@@ -47,7 +47,9 @@ declare const process: {
 };
 
 declare class Buffer {
+  readonly [index: number]: number;
   static concat(buffers: Buffer[]): Buffer;
+  static from(data: number[]): Buffer;
   static from(data: string, encoding?: string): Buffer;
   static from(data: Buffer | ArrayBuffer): Buffer;
   subarray(start: number): Buffer;
@@ -255,12 +257,15 @@ declare module 'node:fs/promises' {
 // ── node:http ─────────────────────────────────────────────────────────────────
 
 declare module 'node:http' {
+  import type { Socket } from 'node:net';
   interface IncomingMessage {
+    statusCode?: number;
+    pipe(destination: ServerResponse): void;
     readonly destroyed: boolean;
     method?: string;
     url?: string;
     headers: Record<string, string | string[] | undefined>;
-    socket: { remoteAddress?: string };
+    socket: Socket & { remoteAddress?: string };
     destroy(err?: Error): void;
     on(event: 'data', listener: (chunk: Buffer) => void): this;
     on(event: 'end', listener: () => void): this;
@@ -279,9 +284,21 @@ declare module 'node:http' {
   }
 
   interface Server {
+    address(): { port: number } | null;
+    on(event: 'connection', listener: (socket: Socket) => void): this;
+    on(
+      event: 'connect',
+      listener: (req: IncomingMessage, socket: Socket, head: Buffer) => void,
+    ): this;
+    once(event: 'error', listener: (error: Error) => void): this;
     listen(port: number, host: string, callback?: () => void): void;
-    close(): void;
+    close(callback?: () => void): void;
   }
+
+  export function request(
+    options: Record<string, unknown>,
+    callback: (response: IncomingMessage) => void,
+  ): { on(event: 'error', listener: () => void): void; end(): void };
 
   function createServer(handler: (req: IncomingMessage, res: ServerResponse) => void): Server;
 
@@ -291,9 +308,38 @@ declare module 'node:http' {
 // ── node:net ──────────────────────────────────────────────────────────────────
 
 declare module 'node:net' {
+  export interface Socket {
+    destroyed: boolean;
+    readableEnded: boolean;
+    destroy(error?: Error): void;
+    write(data: string | Buffer): boolean;
+    end(data?: string): void;
+    pipe(destination: Socket): Socket;
+    read(size: number): Buffer | null;
+    on(event: 'error' | 'close' | 'end', listener: () => void): this;
+  }
+  export function connect(port: number, host: string): Socket;
   function isIP(input: string): 0 | 4 | 6;
 
   export { isIP };
+}
+
+declare module 'node:events' {
+  export function once(socket: import('node:net').Socket, event: 'readable'): Promise<unknown>;
+}
+
+declare module 'node:url' {
+  export class URL {
+    constructor(input: string);
+    protocol: string;
+    username: string;
+    password: string;
+    hostname: string;
+    port: string;
+    pathname: string;
+    search: string;
+    hash: string;
+  }
 }
 
 // ── node:path ─────────────────────────────────────────────────────────────────
