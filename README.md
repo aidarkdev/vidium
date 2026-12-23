@@ -9,6 +9,7 @@ You may need a proxy or cookies to avoid upstream request blocking. On the first
 ## Development
 
 Start with the [architecture map](docs/architecture.md) to trace a request, find the code that owns a decision, and choose a regression test.
+See [open tasks](docs/tasks.md) for current priorities.
 
 **Prerequisites:** Ubuntu 24.04 x86_64 and a system Chromium-compatible browser.
 Install the pinned Node.js and development tools as a regular user:

@@ -127,10 +127,9 @@ using `cardHtml` from `parts/feed-card-pager/template.js`. **DOM updates belong 
 [baked state](server-bakers.md). **Check:** `http-download-feed`,
 `http-html-media`, `frontend-browser` (history and targeted updates).
 
-**Product decision:** Should the session-only `/api/since` apply the politics
-preference to All? Today `getNewVideosSince` ignores it. Ready uses `ready_at`;
-other filters use `created_at`. Changing visibility or the timestamp used for
-incremental results needs an explicit decision. See [API behavior](server-runtime.md#api-request-flow).
+The session-only `/api/since` uses `getNewVideosSince`, which ignores the politics
+preference. Ready uses `ready_at`; other filters use `created_at`.
+See [API behavior](server-runtime.md#api-request-flow) and [open tasks](tasks.md).
 
 ## Where to start a change
 

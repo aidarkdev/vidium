@@ -59,14 +59,4 @@ worker, service, queue payload or media layout.
   `worker-runtime.test.mjs`, `ytdlp.test.mjs`.
 - Documentation: `SETUP.md`, `docs/{deploy,server-runtime,stage-9}.md`.
 
-## Remaining work
-
-**9.7 — separate PR after stabilization and the rollback window.** Audit all
-`take`, `createTake('sequential')` and `idx_jobs_sequential` uses in application,
-tests, migrations and scripts. Move FIFO, priority and retry coverage to real
-groups. Remove the old export and group, stop creating the old index and drop
-only `idx_jobs_sequential` idempotently. Preserve status, group and active lookup
-indexes. Repeat migration and EXPLAIN checks on fresh and upgraded databases;
-verify restart does not recreate the retired index.
-
-Active cancellation remains separate. Keep HTTP 409 for protected operations.
+See [open tasks](tasks.md) for sequential queue removal and active job cancellation.
