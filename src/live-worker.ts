@@ -146,7 +146,9 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
       };
     });
     if (!next) return null;
-    if (selected !== next) {
+    if (selected === next) {
+      selected.accepted = Date.now();
+    } else {
       cancel();
       selected = next;
       running ??= run();

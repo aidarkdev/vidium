@@ -194,6 +194,25 @@ test('60 seconds from acceptance or playback heartbeat, independent of page acti
   }
 });
 
+test('repeat selection at 59s renews the full grace period without restarting', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+  const { worker, runs } = fixture(t);
+  const generation = worker.select(a);
+  await setImmediate();
+  const [run] = runs;
+  run.push(video);
+  const res = viewer();
+  assert.ok(worker.join(generation, res) > 0);
+  t.mock.timers.tick(59000);
+  assert.equal(worker.select(a), generation);
+  t.mock.timers.tick(59999);
+  assert.equal(state().status, 'live');
+  assert.equal(runs.length, 1);
+  assert.ok(!run.signal.aborted && !res.destroyed);
+  t.mock.timers.tick(1);
+  assert.ok(run.signal.aborted && res.destroyed);
+});
+
 test('repeat selection checks expiry before the next timer tick', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
   const { worker, runs } = fixture(t);
@@ -204,7 +223,7 @@ test('repeat selection checks expiry before the next timer tick', async (t) => {
   recordLiveActivity(false, first);
   t.mock.timers.setTime(169999);
   assert.equal(worker.select(a), first);
-  t.mock.timers.setTime(170000);
+  t.mock.timers.setTime(229999);
   const next = worker.select(a);
   assert.ok(next > first);
   assert.ok(runs[0].signal.aborted);

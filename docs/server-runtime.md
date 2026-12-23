@@ -432,7 +432,9 @@ Each accepted change increments `live_state.generation` in SQLite and samples
 the saved height limit. `starting` becomes `live` once the buffer can serve a
 keyframe. If the buffer loses its last usable keyframe the status returns to
 `starting` until viewers can join again. Existing viewers stay connected.
-Repeat selections reuse the generation only while its activity window is open.
+Repeat selections within the activity window renew it for 60 seconds without
+changing generation or restarting the source. After expiry a selection starts
+a new generation.
 The worker checks ownership on data and every second, refreshing
 `worker_fresh_until` for five seconds. A switch closes viewers immediately
 and waits for child cleanup before starting the latest selection. The grace
@@ -458,9 +460,10 @@ actualHeight}` from SQLite. Inactive states (`idle`, `ended`, `error`) keep
 the generation with null metadata. An expired worker lease reports `error`.
 `GET /live/stream?generation=7` requires `live` and that exact generation
 (409 otherwise). It returns `X-Accel-Redirect: /protected_live/7` to nginx.
-The internal proxy passes the cookie to the worker, which checks the session
-again on join and every 14 seconds (15-second disconnect target), and
-checks generation before writing.
+The internal proxy passes the cookie to the worker. It checks generation
+before writing and validates the session on join and every five seconds.
+This leaves room for a five-second SQLite busy wait within the 15-second
+disconnect target.
 The worker disconnects on expiry, logout or session lookup failure. Already
 delivered bytes can still play. Reconnect through the public route.
 

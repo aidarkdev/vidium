@@ -34,7 +34,7 @@ export function liveServers(worker: ReturnType<typeof createLiveWorker>) {
         res.writeHead(409, { 'Cache-Control': 'no-store' });
         return res.end();
       }
-      // Leave a second for timer scheduling and nginx to close within 15s.
+      // Allow for a 5s SQLite busy wait before the 15s disconnect deadline.
       const timer = setInterval(() => {
         try {
           if (getSession(session.sid)) return;
@@ -42,7 +42,7 @@ export function liveServers(worker: ReturnType<typeof createLiveWorker>) {
           // Fail closed if the database becomes unavailable.
         }
         res.destroy();
-      }, 14_000);
+      }, 5_000);
       res.once('close', () => clearInterval(timer));
     } catch {
       res.destroy();

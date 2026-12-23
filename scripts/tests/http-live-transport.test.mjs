@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHttpHarness } from './http-test-helpers.mjs';
 
 const h = await createHttpHarness('transport');
@@ -20,7 +22,7 @@ const status = () => h.request('/api/live/status', { cookie });
 const stream = (value) => h.request(`/live/stream?generation=${value}`, { cookie });
 test.after(h.close);
 
-test('data socket checks the session again and terminates the viewer after logout', async (t) => {
+test('logout closes the stream within 15s even when SQLite blocks the session timer', async (t) => {
   const { data } = liveServers({
     join(generation, res) {
       if (generation !== 5) return 0;
@@ -42,15 +44,31 @@ test('data socket checks the session again and terminates the viewer after logou
     });
   assert.equal((await get(5)).status, 403);
   assert.equal((await get(4, viewer.header)).status, 409);
-  t.mock.timers.enable({ apis: ['setInterval'] });
   const response = await get(5, viewer.header);
   assert.equal(response.status, 200);
   const reader = response.body.getReader();
   assert.equal(Buffer.from((await reader.read()).value).toString(), 'init');
-  t.mock.timers.tick(15000);
+  const start = performance.now();
   h.sessions.destroySession(viewer.sid);
-  t.mock.timers.tick(15000);
-  await assert.rejects(reader.read(), /terminated/);
+  const closed = assert.rejects(reader.read(), /terminated/).then(() => performance.now() - start);
+  // WAL readers do not block on a writer. Force the worker's synchronous
+  // write path to wait across the first scheduled session check.
+  const writer = new DatabaseSync(process.env.DB_PATH);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    await delay(4000);
+    const blocked = performance.now();
+    assert.throws(() => db.exec('BEGIN IMMEDIATE'), /database is locked/);
+    assert.ok(performance.now() - blocked >= 4900);
+    // A second write at ~10.5s would block a late (14s) session check.
+    if (!(await Promise.race([closed, delay(1500, false, { ref: false })]))) {
+      assert.throws(() => db.exec('BEGIN IMMEDIATE'), /database is locked/);
+    }
+  } finally {
+    writer.close();
+  }
+  const elapsed = await closed;
+  assert.ok(elapsed < 15000, `logout took ${elapsed}ms`);
   assert.equal((await get(5, viewer.header)).status, 403);
 });
 

@@ -22,7 +22,7 @@ const listener = `${unit}.socket`;
 const pid = () => Number(systemctl('show', '-p', 'MainPID', '--value', service));
 const journal = () => run('journalctl', '--user', '-u', service, '--no-pager', '-o', 'cat');
 const mode = (path) => statSync(path).mode & 0o777;
-const viewers = Array.from({ length: 3 }, () => h.sessionCookie(h.seedUser()));
+const viewers = Array.from({ length: 4 }, () => h.sessionCookie(h.seedUser()));
 const channels = ['first', 'second'].map((name) => h.seedChannel({ name }).id);
 const bin = `${dir}/bin`;
 let nginx;
@@ -234,7 +234,7 @@ http {
   for (const secret of ['private.invalid', process.env.YTDLP_PROXY, ...viewers.map((v) => v.sid)])
     assert.ok(!output.includes(secret));
   console.log('one activation, no remaining child groups or proxy files');
-  assert.deepEqual(await (await select(0, channels[0])).json(), { ok: true, generation: 3 });
+  assert.deepEqual(await (await select(3, channels[0])).json(), { ok: true, generation: 3 });
   assert.ok(pid() && pid() !== owner);
   await (await watch(3, 0)).cancel();
   assert.equal(journal().match(/live service ready/g)?.length, 2);
