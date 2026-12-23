@@ -23,6 +23,41 @@ function enable(name) {
   return channel;
 }
 
+test('live catalog is pinned for members and bakes only enabled channels with fresh broadcast state', async () => {
+  await h.readRedirect(await h.request('/live'), '/login');
+  const { id } = enable('news');
+  seedChannel({ name: 'hidden' });
+  db.prepare("UPDATE live_state SET status='live', channel_id=?, worker_fresh_until=?").run(
+    id,
+    Date.now() + 60000,
+  );
+  const guest = h.parseBaked(await h.readHtml(await h.request('/feed')));
+  assert.ok(!guest['feed-page'].systemFeedLinks.some((link) => link.href === '/live'));
+  for (const [role, lang, label] of [
+    ['user', 'ru', 'Эфир'],
+    ['admin', 'en', 'Live'],
+  ]) {
+    const cookie = h.sessionCookie(h.seedUser({ role }), { lang }).header;
+    const feed = h.parseBaked(await h.readHtml(await h.request('/feed', { cookie })))['feed-page'];
+    assert.deepEqual(
+      feed.systemFeedLinks.filter((link) => link.href === '/live'),
+      [{ href: '/live', label }],
+    );
+    const html = await h.readHtml(await h.request('/live', { cookie }));
+    assert.match(html, /mount-dot-live-page/);
+    const page = h.parseBaked(html)['live-page'];
+    assert.equal(page.labels.title, label);
+    assert.deepEqual(page.channels, [
+      { id, name: 'NEWS', status: 'unknown', current: 1, title: null, checkedAt: null },
+    ]);
+    assert.doesNotMatch(html, /user:secret/);
+    assert.doesNotMatch(JSON.stringify(page), /youtube\.com/);
+  }
+  db.exec('UPDATE live_state SET worker_fresh_until=1');
+  assert.equal(liveChannels()[0].current, 0);
+  assert.equal(db.prepare('SELECT page_active_at FROM live_state').get().page_active_at, null);
+});
+
 test('only explicit authenticated activity extends independent shared timestamps', async () => {
   const path = '/api/live/heartbeat';
   const list = '/api/live/channels';
@@ -41,7 +76,7 @@ test('only explicit authenticated activity extends independent shared timestamps
   await h.readHtml(await h.request(`/channel/${id}`, { cookie }));
   const channels = async () => (await readJson(await h.request(list, { cookie }), 200)).channels;
   assert.deepEqual(await channels(), [
-    { id, name: 'NEWS', status: 'unknown', checkedAt: null, title: null },
+    { id, name: 'NEWS', status: 'unknown', checkedAt: null, title: null, current: 0 },
   ]);
   const state = () => db.prepare('SELECT * FROM live_state').get();
   assert.equal(state().page_active_at, null);
@@ -64,7 +99,7 @@ test('only explicit authenticated activity extends independent shared timestamps
   const result = await channels();
   assert.ok(result[0].checkedAt);
   assert.deepEqual(result, [
-    { id, name: 'NEWS', status: 'live', title: 'News', checkedAt: result[0].checkedAt },
+    { id, name: 'NEWS', status: 'live', title: 'News', checkedAt: result[0].checkedAt, current: 0 },
   ]);
   assert.equal(startLiveCheck(assert.fail), undefined);
   assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, 0);

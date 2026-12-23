@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { createHttpHarness } from './http-test-helpers.mjs';
+import { t as translate } from '../../src/pages/lang.ts';
 import {
   createFrontendBrowserHarness,
   destroyPart,
@@ -64,6 +65,126 @@ async function mountCustomPart(page, { id, state = {}, params = {}, source }) {
 async function mountAdmin(page, state = adminState()) {
   await preparePage(page, { 'admin-page': state, 'admin-worker': adminWorkerState() });
   await mountRealPart(page, { partName: 'admin-page', id: 'admin-page' });
+}
+
+for (const lang of ['en', 'ru']) {
+  browserTest(
+    `live catalog refreshes only while visible and preserves player (${lang})`,
+    async (page) => {
+      const id = 'live-page';
+      const labels = Object.fromEntries(
+        [
+          'title',
+          'choose',
+          'preview',
+          'unknown',
+          'checking',
+          'offline',
+          'error',
+          'live',
+          'current',
+          'checked',
+          'failed',
+          'empty',
+        ].map((key) => [key, translate(lang, `live.${key}`)]),
+      );
+      const channels = ['unknown', 'checking', 'offline', 'error', 'live'].map((status, i) => ({
+        id: i + 2,
+        name: `<b>${i}</b>`,
+        status,
+        title: null,
+        current: 0,
+        checkedAt: null,
+      }));
+      const state = { lang, labels, channels, failed: false, patchChannelStatusUpdates: [] };
+      await page.clock.install();
+      await page.evaluate((channels) => {
+        window.rows = channels;
+        window.calls = [];
+        window.visibility = (hidden) => {
+          Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+          document.dispatchEvent(new Event('visibilitychange'));
+        };
+        window.visibility(true);
+        window.fetch = async (url, options) => {
+          window.calls.push([url, options.method, options.body]);
+          if (window.pending) {
+            options.signal.addEventListener('abort', () => window.aborts++);
+            return new Promise(() => {});
+          }
+          if (!window.rows && url.endsWith('/channels')) return new Response(null, { status: 503 });
+          return Response.json({ ok: true, channels: window.rows });
+        };
+      }, channels);
+      const mount = () => mountRealPart(page, { partName: id, id, state });
+      const calls = () => page.evaluate(() => window.calls.length);
+      await mount();
+      await page.clock.fastForward(30000);
+      assert.equal(await calls(), 0);
+      assert.deepEqual(
+        await page.locator('.live-status').allTextContents(),
+        channels.map((c) => labels[c.status]),
+      );
+      assert.equal(await page.locator('.live-page b, .live-page button').count(), 0);
+      await page.evaluate(() => {
+        window.player = document.querySelector('.live-player');
+        window.first = document.querySelector('.live-page li');
+        Object.assign(window.rows[1], {
+          status: 'live',
+          current: 1,
+          title: '<i>News</i>',
+          checkedAt: 100000,
+        });
+        window.visibility(false);
+      });
+      await page.getByText(labels.current).waitFor();
+      assert.equal((await partState(page, id)).channels[1].current, 1);
+      assert.ok(await page.evaluate(() => window.first.isConnected));
+      assert.equal(await page.locator('.live-page li i').count(), 0);
+      assert.ok((await page.locator('.live-page li small').textContent()).includes(labels.checked));
+      assert.deepEqual(await page.evaluate(() => window.calls[1]), [
+        '/api/live/heartbeat',
+        'POST',
+        '{"page":true,"playing":false}',
+      ]);
+      await page.evaluate(() => window.rows.pop());
+      await page.clock.fastForward(15000);
+      assert.equal(await page.locator('.live-page li').count(), 4);
+      await page.evaluate(() => {
+        window.rows = null;
+      });
+      await page.clock.fastForward(15000);
+      await page.getByText(labels.failed).waitFor();
+      assert.equal(await page.locator('.live-page li').count(), 4);
+      await page.evaluate(() => {
+        window.rows = [];
+        window.visibility(true);
+      });
+      await page.clock.fastForward(30000);
+      assert.equal(await calls(), 6);
+      await page.evaluate(() => window.visibility(false));
+      await page.getByText(labels.empty).waitFor();
+      assert.ok(await page.getByText(labels.failed).isHidden());
+      assert.ok(await page.evaluate(() => window.player.isConnected));
+      await page.evaluate(() => {
+        window.aborts = 0;
+        window.pending = true;
+      });
+      await page.clock.fastForward(15000);
+      await destroyPart(page, id);
+      assert.equal(await page.evaluate(() => window.aborts), 2);
+      await mount();
+      await page.evaluate(() => {
+        window.visibility(true);
+        window.visibility(false);
+      });
+      await page.clock.fastForward(15000);
+      assert.equal(await calls(), 16);
+      await destroyPart(page, id);
+      await page.clock.fastForward(30000);
+      assert.equal(await calls(), 16);
+    },
+  );
 }
 
 function cinemaState(isAdmin = true) {

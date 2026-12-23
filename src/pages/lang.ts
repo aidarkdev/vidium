@@ -7,6 +7,18 @@ type Lang = 'en' | 'ru';
 
 const strings: Record<Lang, Record<string, string>> = {
   en: {
+    'live.title': 'Live',
+    'live.choose': 'Choose a channel',
+    'live.preview': 'Preview only. Playback is not available yet.',
+    'live.empty': 'No channels enabled for live streaming.',
+    'live.failed': 'Could not refresh live channels. Retrying automatically.',
+    'live.unknown': 'Not checked yet',
+    'live.checking': 'Checking…',
+    'live.offline': 'Offline',
+    'live.error': 'Check failed',
+    'live.live': 'Available live',
+    'live.current': 'Now broadcasting',
+    'live.checked': 'Last checked',
     'cinema.title': 'Cinema',
     'cinema.create': 'Add video',
     'cinema.create_hint':
@@ -203,6 +215,18 @@ const strings: Record<Lang, Record<string, string>> = {
   },
 
   ru: {
+    'live.title': 'Эфир',
+    'live.choose': 'Выберите канал',
+    'live.preview': 'Пока доступен только список каналов. Просмотр появится позже.',
+    'live.empty': 'Для эфира не включено ни одного канала.',
+    'live.failed': 'Не удалось обновить список эфиров. Повторим автоматически.',
+    'live.unknown': 'Ещё не проверяли',
+    'live.checking': 'Проверяем…',
+    'live.offline': 'Нет эфира',
+    'live.error': 'Ошибка проверки',
+    'live.live': 'Доступен эфир',
+    'live.current': 'Сейчас в эфире',
+    'live.checked': 'Последняя проверка',
     'cinema.title': 'Кинозал',
     'cinema.create': 'Добавить видео',
     'cinema.create_hint':

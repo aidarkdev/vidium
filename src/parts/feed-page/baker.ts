@@ -56,6 +56,7 @@ function systemFeedLinks(lang: string, isGuest: boolean): SystemFeedLink[] {
       { href: '/feed/ready', tag: FEED_TAG_READY, label: t(lang, 'tag.ready') },
       { href: '/feed/manual', tag: FEED_TAG_MANUAL, label: manualChannelLabel() },
       { href: '/cinema', label: t(lang, 'cinema.title') },
+      { href: '/live', label: t(lang, 'live.title') },
     );
   }
   return links;

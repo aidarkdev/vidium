@@ -270,6 +270,12 @@ Examples:
 
 ## Live channel discovery
 
+`GET /live` requires a session. The feed pins its link below Cinema outside
+the sortable channel list. The page bakes the same enabled channels as the
+API. On visible mount, return to the tab and every 15 seconds while visible,
+it reads the list and sends a page-only heartbeat. Hiding or destroying the
+page cancels both requests and the interval. Playback is pending stage 09.
+
 `POST /api/live/heartbeat` checks the session and standard Origin guard. Each
 true flag refreshes its own shared timestamp in `live_state`; false leaves it
 unchanged. Returns `{"ok":true}`. No player process starts. Send every 15 seconds
@@ -278,7 +284,9 @@ while visible with `page: true`, independently of `playing`.
 `GET /api/live/channels` requires a session and returns uncached `{ok, channels}`.
 Each enabled channel has `id`, `name`, `status` (`unknown`, `checking`, `live`,
 `offline`, `error`), nullable `title` and nullable `checkedAt` (last result in
-Unix milliseconds). Reading the list never refreshes activity.
+Unix milliseconds). `current` is 1 only for the shared channel when `live_state`
+is live and `worker_fresh_until` is in the future, otherwise 0. Discovery
+status alone does not imply a shared broadcast. Reading the list never refreshes activity.
 
 The catalog consumer alternates ordinary jobs with single channel checks while
 page activity is less than 60 seconds old. Discovery creates no queue rows.
