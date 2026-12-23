@@ -65,10 +65,10 @@ async function poll(part) {
     if (controller.signal.aborted || source.generation < local.generation) return;
     local.generation = source.generation;
     // Only an already active broadcast may autoplay on first visit.
-    const watching = !!source.channelId && part.state.watching !== false;
-    part.set({ source, watching, statusFailed: false });
+    const watching = !!source.channelId && (part.state.joining || part.state.watching !== false);
+    part.set({ source, watching, joining: false, statusFailed: false });
   } catch {
-    if (!controller.signal.aborted) part.set('statusFailed', true);
+    if (!controller.signal.aborted) part.set({ joining: false, statusFailed: true });
   } finally {
     if (local.poll === controller) local.poll = null;
   }
@@ -81,7 +81,7 @@ async function select(part, channelId) {
   local.poll = null;
   const controller = new AbortController();
   local.selection = controller;
-  part.set({ switching: true, switchError: null });
+  part.set({ switching: true, joining: false, switchError: null });
   try {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
     const { generation } = await request('/api/live/switch', signal, post({ channelId }));
@@ -103,14 +103,15 @@ function stopHeartbeat(part) {
 }
 
 function syncPlayer(part) {
-  const { source, watching, switching } = part.state;
+  const { source, watching, switching, joining } = part.state;
   const active = watching && source?.generation >= part.private.generation;
   const stream = active && source.status === 'live' ? source.generation : null;
   if (stream !== part.state.stream) {
     part.set({ height: 0, mediaStatus: stream ? 'starting' : null, stream });
   }
   part.refs.toggle.disabled = !watching && !switching && !source?.channelId;
-  part.refs.toggle.textContent = part.state.labels[watching || switching ? 'stop' : 'play'];
+  part.refs.toggle.textContent =
+    part.state.labels[watching || switching || joining ? 'stop' : 'play'];
   syncPlayback(part);
 }
 
@@ -128,7 +129,7 @@ function syncPlayback(part) {
 function renderStatus(part) {
   const { source, labels, watching, blocked, switching, statusFailed, mediaStatus } = part.state;
   let key = source?.status ?? 'idle';
-  if (switching) key = 'starting';
+  if (switching || part.state.joining) key = 'starting';
   else if (statusFailed || key === 'error') key = 'unavailable';
   else if (key === 'idle') key = 'choose';
   else if (source.channelId && !watching) key = blocked ? 'blocked' : 'stopped';
@@ -147,6 +148,12 @@ function renderProgram(part) {
 export default {
   onMount(part) {
     part.private.generation = 0;
+    part.set(
+      'fullscreenAvailable',
+      document.fullscreenEnabled === true &&
+        typeof part.refs.player.requestFullscreen === 'function' &&
+        typeof document.exitFullscreen === 'function',
+    );
     const fullscreen = () =>
       part.set('fullscreen', document.fullscreenElement === part.refs.player);
     part.private.fullscreen = fullscreen;
@@ -178,11 +185,16 @@ export default {
   },
   events: {
     'click [data-action="toggle"]'(part) {
-      const watching = !part.state.watching && !part.state.switching;
+      const joining = !part.state.watching && !part.state.switching && !part.state.joining;
       part.private.selection?.abort();
       part.private.selection = null;
-      part.set({ watching, switching: false, blocked: false, switchError: null });
-      if (watching) poll(part);
+      part.set({ watching: false, joining, switching: false, blocked: false, switchError: null });
+      if (joining) {
+        // A visibility refresh may already be in flight with an older generation.
+        part.private.poll?.abort();
+        part.private.poll = null;
+        poll(part);
+      }
     },
     'click [data-action="switch"]'(part, event) {
       select(part, Number(event.target.dataset.id));
@@ -191,12 +203,15 @@ export default {
       part.set('volume', event.target.valueAsNumber);
     },
     'click [data-action="fullscreen"]'(part) {
-      part.set('fullscreen', !document.fullscreenElement);
+      if (part.state.fullscreenAvailable) part.set('fullscreen', !document.fullscreenElement);
     },
   },
   state: {
     volume(part, value) {
       part.refs.video.volume = value;
+    },
+    fullscreenAvailable(part, available) {
+      if (!available) part.refs.fullscreen.remove();
     },
     fullscreen(part, value) {
       part.refs.fullscreen.textContent = part.state.labels[value ? 'exit' : 'fullscreen'];
@@ -232,6 +247,7 @@ export default {
       syncPlayer(part);
     },
     watching: syncPlayer,
+    joining: syncPlayer,
     switching: syncPlayer,
     statusFailed: renderStatus,
     height: renderProgram,
@@ -276,6 +292,10 @@ export default {
       listen('loadstart', () => part.set('mediaStatus', 'starting'));
       listen('playing', () => part.set('mediaStatus', 'playing'));
       listen('waiting', () => part.set('mediaStatus', 'waiting'));
+      listen('pause', () => {
+        // End-of-stream can dispatch pause before ended. Let the worker confirm it.
+        if (video.paused && !video.ended && !video.error) part.set('watching', false);
+      });
       const interrupted = () => part.set('mediaStatus', 'interrupted');
       listen('error', interrupted);
       listen('ended', interrupted);

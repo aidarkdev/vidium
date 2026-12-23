@@ -227,6 +227,66 @@ browserTest(
   },
 );
 
+browserTest('live pause stops heartbeats and Play waits for a fresh generation', async (page) => {
+  const id = 'live-page';
+  const labels = liveLabels('en');
+  const channels = [{ id: 2, name: 'News', status: 'live' }];
+  await page.clock.install();
+  await page.evaluate((channels) => {
+    Element.prototype.requestFullscreen = undefined;
+    window.streams = [];
+    window.beats = [];
+    window.pending = [];
+    window.fetch = async (url, options) => {
+      if (url.endsWith('/heartbeat')) window.beats.push(JSON.parse(options.body));
+      if (url.endsWith('/status')) {
+        const generation = window.defer
+          ? await new Promise((resolve) => window.pending.push(resolve))
+          : 1;
+        return {
+          ok: true,
+          json: async () => ({ ok: true, generation, status: 'live', channelId: 2 }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true, channels }) };
+    };
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      set(url) {
+        window.streams.push(url);
+      },
+    });
+    HTMLMediaElement.prototype.play = async function () {
+      this.dispatchEvent(new Event('playing'));
+    };
+  }, channels);
+  await mountRealPart(page, { id, partName: id, state: { channels, labels } });
+  assert.ok(await page.locator('[data-action="fullscreen"]').isHidden());
+  await page.locator('video').dispatchEvent('pause');
+  await page.clock.runFor(60000);
+  assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.stopped);
+  const beats = await page.evaluate(() => window.beats);
+  assert.equal(beats.filter((beat) => beat.playing).length, 1);
+  assert.ok(beats.filter((beat) => beat.page).length >= 4);
+  await page.evaluate(() => {
+    window.defer = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.getByRole('button', { name: labels.play }).click();
+  await page.evaluate(() => window.pending[0](2));
+  assert.deepEqual(await page.evaluate(() => window.streams), ['/live/stream?generation=1']);
+  await page.evaluate(() => window.pending[1](3));
+  assert.deepEqual(await page.evaluate(() => window.streams), [
+    '/live/stream?generation=1',
+    '/live/stream?generation=3',
+  ]);
+  await page.locator('video').dispatchEvent('pause');
+  await page.getByRole('button', { name: labels.play }).click();
+  await page.getByRole('button', { name: labels.stop }).click();
+  await page.evaluate(() => window.pending[2](4));
+  assert.equal(await page.evaluate(() => window.streams.length), 2);
+  assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.stopped);
+});
+
 browserTest('live player separates local intent, worker state and media events', async (page) => {
   const id = 'live-page';
   const labels = liveLabels('en');
@@ -334,7 +394,12 @@ browserTest('live player separates local intent, worker state and media events',
   await tick();
   assert.equal(await page.evaluate(() => window.video.stream), '/live/stream?generation=2');
   for (const type of ['ended', 'error']) {
-    await page.evaluate((type) => window.video.dispatchEvent(new Event(type)), type);
+    await page.evaluate((type) => {
+      Object.defineProperty(window.video, type, { value: true, configurable: true });
+      window.video.dispatchEvent(new Event('pause'));
+      window.video.dispatchEvent(new Event(type));
+      delete window.video[type];
+    }, type);
     assert.equal(await indicator(), labels.interrupted);
     await tick();
     assert.equal(await indicator(), labels.playing);

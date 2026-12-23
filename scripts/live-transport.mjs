@@ -295,8 +295,10 @@ http {
       await toggle(b);
       await playing(b, 5);
       assert.equal((await (await call('/api/live/status')).json()).generation, 5);
-      await Promise.all([toggle(a), toggle(b)]);
-      console.log('second rejoined C; waiting for idle expiry with catalogs open');
+      await Promise.all([toggle(a), b.locator('video').evaluate((video) => video.pause())]);
+      await b.getByText('Stopped on this device').waitFor();
+      assert.equal(await b.locator('video').getAttribute('src'), null);
+      console.log('second rejoined C; checking idle expiry after Stop and native pause');
       const activity = () =>
         h.db.prepare('SELECT page_active_at, player_active_at FROM live_state').get();
       const last = activity().player_active_at;
