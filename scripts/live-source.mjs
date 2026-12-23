@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { startHttpSocksProxy } from '../src/infrastructure/http-socks-proxy.ts';
-import { startHlsGateway } from './live-hls.mjs';
+import { ffmpegArgs, select, startHlsGateway } from '../src/infrastructure/live-hls.js';
 
 function newest(entries) {
   const active = entries.filter((entry) => entry.live_status === 'is_live');
@@ -11,23 +11,6 @@ function newest(entries) {
     throw new Error('unknown_start_time');
   }
   return active.sort((a, b) => b.release_timestamp - a.release_timestamp)[0];
-}
-
-function select(formats, limit, split = false) {
-  const inputs = formats.filter(
-    (f) => ['m3u8', 'm3u8_native'].includes(f.protocol) && f.url?.startsWith('https://'),
-  );
-  const audio = inputs.findLast((f) => f.vcodec === 'none' && /^mp4a\.40\./.test(f.acodec));
-  const choices = inputs.filter(
-    (f) =>
-      f.height > 0 &&
-      f.height <= limit &&
-      /^avc1\./.test(f.vcodec) &&
-      ((!split && /^mp4a\.40\./.test(f.acodec)) || (audio && f.acodec === 'none')),
-  );
-  const video = choices.sort((a, b) => b.height - a.height)[0];
-  if (!video) throw new Error('no_compatible_format');
-  return video.acodec === 'none' ? [video, audio] : [video];
 }
 
 function inspect(proxy, url, extra = []) {
@@ -81,42 +64,6 @@ function resolveChannel(proxy, channel) {
   );
 }
 
-function ffmpegArgs(urls) {
-  return [
-    '-nostdin',
-    '-hide_banner',
-    '-loglevel',
-    'warning',
-    ...urls.flatMap((url) => [
-      '-protocol_whitelist',
-      'http,tcp',
-      '-rw_timeout',
-      '25000000',
-      '-f',
-      'hls',
-      '-i',
-      url,
-    ]),
-    '-map',
-    '0:v:0',
-    '-map',
-    `${urls.length - 1}:a:0`,
-    '-c',
-    'copy',
-    '-t',
-    '90',
-    '-bsf:a',
-    'aac_adtstoasc',
-    '-video_track_timescale',
-    '90000',
-    '-movflags',
-    '+delay_moov+frag_keyframe+default_base_moof+skip_trailer',
-    '-f',
-    'mp4',
-    'pipe:1',
-  ];
-}
-
 async function remux(formats, proxy, { ca, onData } = {}) {
   let failure;
   const gateway = await startHlsGateway(
@@ -127,8 +74,9 @@ async function remux(formats, proxy, { ca, onData } = {}) {
       ffmpeg.kill('SIGKILL');
     },
     ca,
+    console.error,
   );
-  const ffmpeg = spawn('ffmpeg', ffmpegArgs(gateway.urls), {
+  const ffmpeg = spawn('ffmpeg', ffmpegArgs(gateway.urls, 90), {
     stdio: ['ignore', onData ? 'pipe' : 'inherit', 'pipe'],
     env: { PATH: '/usr/bin:/bin' },
   });

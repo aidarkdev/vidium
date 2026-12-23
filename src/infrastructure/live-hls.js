@@ -3,6 +3,60 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Agent, get } from 'node:https';
 
+export function select(formats, limit, split = false) {
+  const inputs = formats.filter(
+    (f) => ['m3u8', 'm3u8_native'].includes(f.protocol) && f.url?.startsWith('https://'),
+  );
+  const audio = inputs.findLast((f) => f.vcodec === 'none' && /^mp4a\.40\./.test(f.acodec));
+  const choices = inputs.filter(
+    (f) =>
+      Number.isInteger(f.height) &&
+      f.height > 0 &&
+      f.height <= limit &&
+      /^avc1\./.test(f.vcodec) &&
+      ((!split && /^mp4a\.40\./.test(f.acodec)) || (audio && f.acodec === 'none')),
+  );
+  const video = choices.sort((a, b) => b.height - a.height)[0];
+  if (!video) throw new Error('no_compatible_format');
+  return video.acodec === 'none' ? [video, audio] : [video];
+}
+
+// Only the stage 02 probe limits the duration of the stream.
+export function ffmpegArgs(urls, duration) {
+  return [
+    '-nostdin',
+    '-hide_banner',
+    '-loglevel',
+    'warning',
+    ...urls.flatMap((url) => [
+      '-protocol_whitelist',
+      'http,tcp',
+      '-rw_timeout',
+      '25000000',
+      '-f',
+      'hls',
+      '-i',
+      url,
+    ]),
+    '-map',
+    '0:v:0',
+    '-map',
+    `${urls.length - 1}:a:0`,
+    '-c',
+    'copy',
+    ...(duration ? ['-t', String(duration)] : []),
+    '-bsf:a',
+    'aac_adtstoasc',
+    '-video_track_timescale',
+    '90000',
+    '-movflags',
+    '+delay_moov+frag_keyframe+default_base_moof+skip_trailer',
+    '-f',
+    'mp4',
+    'pipe:1',
+  ];
+}
+
 function mediaURL(value, base) {
   const url = new URL(value, base);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
@@ -38,7 +92,7 @@ function rewrite(text, input) {
   return lines.join('\n');
 }
 
-export async function startHlsGateway(formats, proxy, fail, ca) {
+export async function startHlsGateway(formats, proxy, fail, ca, log) {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(proxy)) throw new Error('invalid_proxy');
   const agent = new Agent({
     proxyEnv: { HTTPS_PROXY: proxy },
@@ -85,7 +139,7 @@ export async function startHlsGateway(formats, proxy, fail, ca) {
       const data = Buffer.concat(chunks);
       if (!list && (data[0] !== 0x47 || data[188] !== 0x47)) throw new Error();
       const body = list ? rewrite(data.toString().replaceAll('\r\n', '\n'), input) : data;
-      console.error(list ? 'playlist' : 'segment', status, size);
+      log?.(list ? 'playlist' : 'segment', status, size);
       res.writeHead(200, {
         'Content-Type': list ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
         'Content-Length': Buffer.byteLength(body),
