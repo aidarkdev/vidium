@@ -236,6 +236,8 @@ export async function fetchChapters(
   return parseChapters(parseOutput(raw));
 }
 
+export class LiveCheckCancelled extends Error {}
+
 async function inspectStreams(cookies: string | undefined, name: string, current: () => boolean) {
   const args = ['--skip-download', '--no-cache-dir', '--retries', '0', '--extractor-retries', '0'];
   const raw = await invoke(
@@ -259,7 +261,7 @@ async function inspectStreams(cookies: string | undefined, name: string, current
     urls.push(`https://www.youtube.com/watch?v=${entry.id}`);
   }
   if (!urls.length) return '';
-  if (!current()) throw new Error('live check expired');
+  if (!current()) throw new LiveCheckCancelled('live check expired');
 
   const details = await invoke(
     cookies,
@@ -295,7 +297,10 @@ export async function fetchLiveStream(channelUrl: string, current: () => boolean
   ) {
     throw new Error('unknown_start_time');
   }
-  const newest = active.sort((a, b) => b.release_timestamp - a.release_timestamp)[0];
+  const [newest, second] = active.sort((a, b) => b.release_timestamp - a.release_timestamp);
+  if (second && newest.release_timestamp === second.release_timestamp) {
+    throw new Error('unknown_start_time');
+  }
   if (!isValidVideoId(newest.id)) throw new Error('invalid stream');
   return { youtubeId: newest.id, title: typeof newest.title === 'string' ? newest.title : '' };
 }

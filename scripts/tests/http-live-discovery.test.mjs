@@ -145,25 +145,36 @@ test('catalog yt-dlp checks streams, confirms newest live metadata and backs off
       console.log(JSON.stringify({ entries }));
     } else {
       if (!args.includes('--dump-json') || !last.endsWith('newer000001')) process.exit(1);
-      console.log(JSON.stringify(live('older000001',process.env.NO_TIME ? null : 1)));
+      console.log(JSON.stringify(live('older000001',JSON.parse(process.env.TEST_FIRST_START ?? '1'))));
       console.log(JSON.stringify(live('newer000001',2)));
     }`,
   );
   const inspect = (url) => fetchLiveStream(url, () => true);
   await assert.rejects(inspect('https://other.example/@a'), /invalid channel/);
   assert.equal(await inspect('https://youtube.com/@past'), null);
-  await assert.rejects(
-    fetchLiveStream('https://youtube.com/@current', () => false),
-    /expired/,
-  );
   assert.deepEqual(await inspect('https://youtube.com/@current/videos'), {
     youtubeId: 'newer000001',
     title: 'Live',
   });
-  process.env.NO_TIME = '1';
-  await assert.rejects(inspect('https://youtube.com/@current'), /unknown_start_time/);
-  delete process.env.NO_TIME;
-  t.mock.method(Date, 'now', () => 100000);
+  for (const start of ['null', '2']) {
+    process.env.TEST_FIRST_START = start;
+    await assert.rejects(inspect('https://youtube.com/@current'), /unknown_start_time/);
+  }
+  delete process.env.TEST_FIRST_START;
+  let now = 100000;
+  t.mock.method(Date, 'now', () => now);
+  const channel = enable('current');
+  recordLiveActivity(true, false);
+  const pending = startLiveCheck(fetchLiveStream);
+  now += 60000;
+  await pending;
+  assert.equal(liveChannels()[0].status, 'unknown');
+  assert.equal(liveChannels()[0].checkedAt, null);
+  assert.equal(startLiveCheck(assert.fail), undefined);
+  recordLiveActivity(true, false);
+  await startLiveCheck(fetchLiveStream);
+  assert.equal(liveChannels()[0].status, 'live');
+  setChannelLiveEnabled(channel.id, false);
   enable('broken');
   recordLiveActivity(true, false);
   await startLiveCheck(fetchLiveStream);

@@ -1,6 +1,6 @@
 import { db } from '../lib/db.ts';
 import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
-import type { fetchLiveStream } from '../infrastructure/ytdlp.ts';
+import { LiveCheckCancelled, type fetchLiveStream } from '../infrastructure/ytdlp.ts';
 
 const pageActive = db.prepare('SELECT 1 FROM live_state WHERE id = 1 AND page_active_at > ?');
 const checking =
@@ -16,6 +16,9 @@ const claim = db.prepare(`
   ON CONFLICT(channel_id) DO UPDATE SET status = 'checking',
     check_started_at = excluded.check_started_at, youtube_id = NULL, title = NULL
   RETURNING channel_id, (SELECT url FROM channels WHERE id = channel_id) AS url`);
+
+const cancel = db.prepare(`DELETE FROM channel_live_status
+  WHERE channel_id = ? AND status = 'checking' AND check_started_at = ?`);
 
 const finish = db.prepare(`
   UPDATE channel_live_status SET status = ?, checked_at = ?, youtube_id = ?, title = ?
@@ -50,8 +53,9 @@ export function startLiveCheck(fetchStream: typeof fetchLiveStream) {
       );
       return true;
     },
-    () => {
-      finish.run('error', Date.now(), null, null, channel.channel_id, now);
+    (error) => {
+      if (error instanceof LiveCheckCancelled) cancel.run(channel.channel_id, now);
+      else finish.run('error', Date.now(), null, null, channel.channel_id, now);
       return true;
     },
   );
