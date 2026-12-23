@@ -178,6 +178,8 @@ See also [Cinema](#private-cinema) for its separate admin handlers.
 | POST `channel/auto-download` | channels / `handleSetChannelAutoDownload` | `saved`, `type`, `enabled` |
 | POST `channel/guest-visible` | channels / `handleSetChannelGuestVisible` | `saved`, `enabled` |
 | POST `channel/rss-enabled` | channels / `handleSetChannelRssEnabled` | `saved`, `enabled` |
+| POST `channel/live-enabled` | channels / `handleSetChannelLiveEnabled` | `enabled`, `actualHeight`; 404 missing channel |
+| POST `admin/live/settings` | channels / `handleSetLiveSettings` | `maxHeight` for the next start or switch |
 | POST `channel/reorder` | channels / `handleReorderChannel` | `moved` |
 | POST `tag/reorder` | channels / `handleReorderTag` | `moved` |
 | POST `tag/delete` | channels / `handleDeleteTag` | `deleted`, `tag` |
@@ -249,6 +251,8 @@ Invalid fields return 400 `invalid request` unless noted below.
 | `admin/job/delete` | Admin | Positive safe integer `jobId` |
 | `admin/user/role` | Admin | Integer `userId` and `role`: `admin` or `user` |
 | `admin/shorts-cleaner` | Admin | **Exact** boolean `enabled` |
+| `channel/live-enabled` | Admin | **Exact** safe integer `channelId` > 1 and boolean `enabled` |
+| `admin/live/settings` | Admin | **Exact** numeric `maxHeight`: 360 (default) or 480 |
 | `admin/worker-limits` | Admin | **Exact** integers `media_slots`, `thumbnail_slots` (0–3), `ytdlp_limit` (1–4) |
 | `admin/cinema/video`, `admin/cinema/video/delete` | Admin | **Exact** nonempty trimmed `title` (≤300 characters) or public `uid`, respectively (`invalid_input` for field errors) |
 

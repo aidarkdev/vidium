@@ -92,6 +92,36 @@ export default {
     destroy(part.private.worker);
   },
   events: {
+    'change [data-action="admin-live-height"]': async (part, event) => {
+      const maxHeight = Number(event.target.value);
+      part.set({ liveHeightSaving: true, errorMessage: '' });
+      try {
+        await postJson('/api/admin/live/settings', { maxHeight });
+        part.set({ maxHeight, liveHeightSaving: false });
+      } catch {
+        part.set({ liveHeightSaving: false, errorMessage: part.state.actions.error });
+      }
+    },
+    'change [data-action="admin-channel-live"]': async (part, event) => {
+      const id = Number(event.target.dataset.channelId);
+      const enabled = event.target.checked;
+      part.set({
+        patchChannelLive: { id, liveSaving: true, liveEnabled: enabled },
+        errorMessage: '',
+      });
+      try {
+        const { actualHeight } = await postJson('/api/channel/live-enabled', {
+          channelId: id,
+          enabled,
+        });
+        part.set({ patchChannelLive: { id, liveSaving: false }, actualHeight });
+      } catch {
+        part.set({
+          patchChannelLive: { id, liveSaving: false, liveEnabled: !enabled },
+          errorMessage: part.state.actions.error,
+        });
+      }
+    },
     'change [data-action="admin-shorts-cleaner"]': async (part, event) => {
       if (part.state.shortsCleanerSaving) return;
       const enabled = event.target.checked;
@@ -323,6 +353,23 @@ export default {
     },
   },
   state: {
+    liveHeightSaving: (part, saving) => {
+      part.refs.liveHeight.disabled = saving;
+      if (!saving) part.refs.liveHeight.value = String(part.state.maxHeight);
+    },
+    actualHeight: (part, height) => {
+      part.refs.actualHeight.textContent = height ? `${height}p` : '—';
+    },
+    patchChannelLive: (part, patch) => {
+      const channel = part.state.channels.find((item) => item.id === patch.id);
+      if (!channel) return;
+      Object.assign(channel, patch);
+      const input = part.root.querySelector(
+        `[data-action="admin-channel-live"][data-channel-id="${channel.id}"]`,
+      );
+      input.disabled = channel.liveSaving;
+      input.checked = channel.liveEnabled;
+    },
     shortsCleanerEnabled: (part, value) => {
       part.refs.shortsCleaner.checked = value;
     },
