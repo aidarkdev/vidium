@@ -22,6 +22,8 @@ import {
   crawlChannel,
   fetchChapters,
   fetchMeta,
+  fetchLiveStream,
+  hasYtdlpCapacity,
   setYtdlpLimit,
   canStartYtdlp,
   drainYtdlp,
@@ -59,6 +61,7 @@ import type { JobGroup } from './queue/types.ts';
 import { readLimits } from './queue/limits.ts';
 import { acquireWorkerLock } from './queue/worker-lock.ts';
 import { pollRss, type RssReaderDependencies } from './catalog/rss-reader.ts';
+import { recoverLiveChecks, startLiveCheck } from './catalog/live-discovery.ts';
 import { pollShorts, type ShortsCleanerDependencies } from './catalog/shorts-cleaner.ts';
 
 export interface WorkerRuntimeDependencies
@@ -72,6 +75,7 @@ export interface WorkerRuntimeDependencies
   fetchChapters: typeof fetchChapters;
   drainYtdlp(): void;
   resetStale(): void;
+  recoverLiveChecks(): void;
   cancelPendingShorts(): void;
   checkDisk(
     onDeleted: (file: DeletedFile) => void,
@@ -113,6 +117,8 @@ const productionDependencies: WorkerRuntimeDependencies = {
   fetchMeta,
   fail,
   resetStale,
+  recoverLiveChecks,
+  startLiveCheck: () => (hasYtdlpCapacity() ? startLiveCheck(fetchLiveStream) : undefined),
   downloadVideo,
   downloadAudio,
   remuxAudio,
@@ -205,6 +211,7 @@ export function createWorkerRuntime(
     lock = acquireWorkerLock(config.DB_PATH);
     try {
       dependencies.resetStale();
+      dependencies.recoverLiveChecks();
       dependencies.cancelPendingShorts();
     } catch (error) {
       lock.close();

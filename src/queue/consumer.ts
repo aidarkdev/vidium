@@ -6,6 +6,7 @@ export interface ConsumerDependencies {
   readLimits(): WorkerLimits;
   setYtdlpLimit(limit: number): void;
   canStartYtdlp(): boolean;
+  startLiveCheck(): Promise<boolean> | undefined;
   error(...args: unknown[]): void;
   fatal(error: unknown): void;
 }
@@ -21,6 +22,7 @@ export function createConsumers(
     pool: new Map<number, Promise<boolean>>(),
   }));
   let limits: WorkerLimits | undefined;
+  let preferLive = false;
   // Media and thumbnail jobs can protect the same ID independently.
   const activeDownloads = new Map<number, string>();
 
@@ -47,11 +49,17 @@ export function createConsumers(
     const capacity = group === 'catalog' ? 1 : limits[`${group}_slots`];
     while (pool.size < capacity) {
       if (group !== 'thumbnail' && !dependencies.canStartYtdlp()) break;
-      const job = take();
-      if (!job) break;
+      const discover = group === 'catalog' && !once;
+      // Give a waiting catalog job the next turn after each channel check.
+      let check = discover && preferLive ? dependencies.startLiveCheck() : undefined;
+      const job = check ? undefined : take();
+      if (!job && discover && !preferLive) check = dependencies.startLiveCheck();
       let index = 0;
       while (pool.has(index)) index++;
-      const work = run(job, index).finally(() => pool.delete(index));
+      const task = job ? run(job, index) : check;
+      if (!task) break;
+      if (discover) preferLive = !!job;
+      const work = task.finally(() => pool.delete(index));
       pool.set(index, work);
       if (once) return work;
       work

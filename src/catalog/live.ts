@@ -1,6 +1,29 @@
 import { db, immediate } from '../lib/db.ts';
 import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
 
+const heartbeat = db.prepare(`UPDATE live_state SET
+  page_active_at = COALESCE(?, page_active_at),
+  player_active_at = COALESCE(?, player_active_at) WHERE id = 1`);
+
+export function recordLiveActivity(page: boolean, playing: boolean) {
+  const now = Date.now();
+  heartbeat.run(page ? now : null, playing ? now : null);
+}
+
+const list = db.prepare(`
+  SELECT c.id, COALESCE(NULLIF(c.display_name,''), c.name) AS name,
+         CASE WHEN s.status = 'checking' AND s.check_started_at <= ? THEN 'error'
+              ELSE COALESCE(s.status, 'unknown') END AS status,
+         s.checked_at AS checkedAt, s.title
+  FROM channels c LEFT JOIN channel_live_status s ON s.channel_id = c.id
+  WHERE c.live_enabled = 1 AND c.id != ?
+  ORDER BY c.sort_order = 0, c.sort_order, 2, c.id`);
+
+export function liveChannels() {
+  // Two bounded metadata calls plus cleanup. A dead worker may never restart.
+  return list.all(Date.now() - 300_000, MANUAL_CHANNEL_ID);
+}
+
 const settings = db.prepare(`
   SELECT max_height AS maxHeight,
          CASE WHEN status = 'live' AND worker_fresh_until > ? THEN actual_height END AS actualHeight

@@ -23,6 +23,7 @@ test('independent pools protect shared IDs before execution and reuse the freed 
       readLimits: () => ({ media_slots: 2, thumbnail_slots: 1, ytdlp_limit: 2 }),
       setYtdlpLimit() {},
       canStartYtdlp: () => true,
+      startLiveCheck() {},
       fatal: assert.fail,
     },
     () => false,
@@ -47,6 +48,50 @@ test('independent pools protect shared IDs before execution and reuse the freed 
   for (const gate of gates.values()) gate.resolve();
   await Promise.all(consumers.activeJobs());
   assert.equal(consumers.isDownloadActive(shared), false);
+});
+
+test('one discovery at a time alternates with catalog work, respects cooldown and leaves media free', async () => {
+  const starts = [];
+  const checks = [Promise.withResolvers(), Promise.withResolvers()];
+  const queues = { catalog: [], media: [], thumbnail: [] };
+  let ready = true;
+  let count = 0;
+  const consumers = createConsumers(
+    {
+      createTake: (group) => () => queues[group].shift(),
+      readLimits: () => ({ media_slots: 1, thumbnail_slots: 0, ytdlp_limit: 2 }),
+      setYtdlpLimit() {},
+      canStartYtdlp: () => ready,
+      startLiveCheck() {
+        if (!checks[count]) return;
+        starts.push('check');
+        return checks[count++].promise;
+      },
+      fatal: assert.fail,
+    },
+    () => false,
+    async ({ id }) => {
+      starts.push(id);
+    },
+  );
+  consumers.startJobDrains();
+  queues.catalog.push({ id: 1 }, { id: 2 });
+  queues.media.push({ id: 3 });
+  for (let i = 0; i < 10; i++) consumers.startJobDrains();
+  assert.deepEqual(starts, ['check', 3]);
+  checks[0].resolve(true);
+  await Promise.all(consumers.activeJobs());
+  await Promise.all(consumers.activeJobs());
+  assert.deepEqual(starts, ['check', 3, 1, 'check']);
+  ready = false;
+  checks[1].resolve(true);
+  await Promise.all(consumers.activeJobs());
+  consumers.startJobDrains();
+  assert.equal(queues.catalog.length, 1);
+  ready = true;
+  consumers.startJobDrains();
+  await Promise.all(consumers.activeJobs());
+  assert.deepEqual(starts, ['check', 3, 1, 'check', 2]);
 });
 
 test('dispatcher records exactly one outcome and never trusts an unclaimed download ID', async () => {
