@@ -386,12 +386,22 @@ export default {
       listen('loadedmetadata', measure);
       listen('resize', measure);
       listen('loadstart', () => part.set('mediaStatus', 'starting'));
+      let stableTimer;
+      const cancelStable = () => clearTimeout(stableTimer);
+      signal.addEventListener('abort', cancelStable, { once: true });
       listen('playing', () => {
         clearTimeout(part.private.deadline);
         part.private.deadline = null;
+        cancelStable();
+        if (part.private.failures) {
+          stableTimer = setTimeout(() => {
+            part.private.failures = 0;
+          }, 30000);
+        }
         part.set('mediaStatus', 'playing');
       });
       listen('waiting', () => {
+        cancelStable();
         if (part.state.playbackMode === 'hls' && !part.private.deadline)
           part.private.deadline = setTimeout(() => failPlayback(part), 45000);
         part.set('mediaStatus', 'waiting');

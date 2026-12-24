@@ -81,31 +81,40 @@ test('HLS only publishes whole continuous keyframes and retains old URIs across 
 });
 
 test('HLS rejects gaps, non-key starts and oversized durations without affecting MP4', () => {
-  for (const [start, options] of [
-    [11, {}],
-    [10, { key: false }],
-    [10, { duration: 6 }],
+  for (const [start, options, expected] of [
+    [15, {}, 200],
+    [16, {}, 503],
+    [15, { key: false }, 503],
+    [15, { duration: 6 }, 503],
   ]) {
     const live = new LiveBuffer();
     live.push(init);
-    live.push(fragment(0, { duration: 5 }));
-    live.push(fragment(5, { duration: 5 }));
-    live.push(fragment(start, { duration: 5, ...options }));
-    assert.equal(new LiveHlsOutput().read(live.snapshot(), 1, 'index').status, 503);
+    for (let i = 0; i < 5; i++) live.push(fragment(i * 3, { duration: 3 }));
+    live.push(fragment(start, { duration: 3, ...options }));
+    assert.equal(live.stats.fragments, 6);
+    assert.equal(new LiveHlsOutput().read(live.snapshot(), 1, 'index').status, expected);
     assert.ok(live.canJoin);
   }
 });
 
-test('HLS uses video ticks and refuses overcommit without dropping promised data', () => {
+test('HLS recovers from overcommit after the promised retention period in the same generation', () => {
   const live = new LiveBuffer();
   live.push(init);
   const hls = new LiveHlsOutput();
   for (let i = 0; i < 6; i++)
     live.push(fragment(i * 2.5625, { size: 1.25 * mib, duration: 2.5625 }));
-  assert.match(hls.read(live.snapshot(), 1, 'index').boxes[0].toString(), /EXTINF:2\.562500000,/);
+  const read = (now, seq) => hls.read(live.snapshot(), 1, seq ? 'segment' : 'index', seq, now);
+  assert.match(read(0).boxes[0].toString(), /EXTINF:2\.562500000,/);
+  const old = read(0, 1).boxes[1];
   live.push(fragment(15.375, { size: 1.25 * mib, duration: 2.5625 }));
-  assert.equal(hls.read(live.snapshot(), 1, 'index').status, 503);
-  assert.equal(hls.read(live.snapshot(), 1, 'segment', 1).status, 200);
+  assert.equal(live.snapshot().first, 2);
+  assert.equal(read(1000).status, 503);
+  assert.equal(read(10000).status, 503);
+  // 1s + 15.375s playlist + 2.5625s segment.
+  assert.equal(read(18937, 1).boxes[1], old);
+  assert.equal(read(18937).status, 503);
+  assert.match(read(18938).boxes[0].toString(), /MEDIA-SEQUENCE:2\n/);
+  assert.equal(read(18938, 1).status, 410);
   assert.ok(live.canJoin && live.stats.bytes <= 8 * mib);
 });
 

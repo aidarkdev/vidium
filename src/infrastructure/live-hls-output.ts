@@ -43,6 +43,12 @@ export class LiveHlsOutput {
     if (duration < TARGET * 3 || fragments.length - start < 6) return { status: 503 };
     const playlist = fragments.slice(start);
     const head = playlist[0].seq;
+    // Retire segments that have left the window even if its replacement
+    // cannot fit yet. Repeated 503s must never extend a retention deadline.
+    for (const [id, entry] of this.#published) {
+      if (id < head && entry.expires === Infinity)
+        entry.expires = now + 1000 * (entry.longest + seconds(entry.fragment));
+    }
     const retained = new Map(this.#published);
     for (const fragment of playlist) {
       const longest = Math.max(duration, retained.get(fragment.seq)?.longest ?? 0);
@@ -52,10 +58,6 @@ export class LiveHlsOutput {
     for (const { fragment } of retained.values())
       bytes += fragment.moof.length + fragment.mdat.length;
     if (bytes > 8 * 1024 * 1024 || retained.size > 256) return { status: 503 };
-    for (const [id, entry] of retained) {
-      if (id < head && entry.expires === Infinity)
-        entry.expires = now + 1000 * (entry.longest + seconds(entry.fragment));
-    }
     this.#published = retained;
     this.#epoch ??= now - (1000 * Number(playlist[playlist.length - 1].end)) / scale;
     const date = new Date(this.#epoch + (1000 * Number(playlist[0].start)) / scale);

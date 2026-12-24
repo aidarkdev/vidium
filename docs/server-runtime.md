@@ -505,7 +505,8 @@ saved in `vidium.live.playbackMode`. There is no autoplay or automatic
 fallback. After Play and a fresh `live` status, HLS probes the playlist
 before assigning the same URL to the video. Readiness retries every three
 seconds with a 45-second startup deadline. Stop cancels the probe and
-playback heartbeat. Status remains SQLite-only. A browser may require
+playback heartbeat. Both modes stop after three playback failures; 30 seconds
+of uninterrupted playback resets the count. Status remains SQLite-only. A browser may require
 another Play gesture; native Safari playback still needs device acceptance.
 
 Authenticated GETs use these exact query forms (positive safe integers):
@@ -532,7 +533,10 @@ continuous keyframe fragments spanning at least 15 seconds in the 30-second
 ring. The fixed target is five seconds. A separate map pins up to 8 MiB
 and 256 published fragments, including the current playlist. Removed
 fragments stay available for their duration plus their longest published
-playlist duration, measured from removal. Overcommit refuses publication.
+playlist duration, measured from removal. When a replacement would exceed
+the reserve, the old segments outside the new window begin their retention
+period immediately. Retries return 503 without extending that period until
+the new playlist fits.
 Allow up to 16 MiB shared box data plus in-flight responses, socket buffers
 and process overhead. See [measurements and open checks](live/13-hls-output.md).
 

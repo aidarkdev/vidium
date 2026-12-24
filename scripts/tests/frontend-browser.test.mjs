@@ -441,6 +441,11 @@ browserTest('live player separates local intent, worker state and media events',
     await tick();
     assert.equal(await indicator(), labels.playing);
   }
+  await page.clock.fastForward(31000);
+  await page.locator('video').dispatchEvent('error');
+  assert.equal(await indicator(), labels.interrupted);
+  await tick();
+  assert.equal(await indicator(), labels.playing);
   await page.evaluate(() => {
     window.limited = true;
     Object.defineProperty(document, 'hidden', { value: false });
@@ -590,9 +595,17 @@ browserTest(
       window.unavailable = false;
     });
     await toggle();
-    for (let i = 0; i < 3; i++) {
+    // The first failure is followed by stable playback. The next three
+    // count together, even when a long buffering interval separates them.
+    for (let i = 0; i < 4; i++) {
       await page.evaluate(() => window.pending.shift()());
       assert.equal((await streams()).at(-1), '/live/hls/index.m3u8?generation=2');
+      if (i === 1) await page.clock.fastForward(31000);
+      if (i === 2) {
+        await page.locator('video').dispatchEvent('waiting');
+        await page.clock.fastForward(31000);
+        await page.locator('video').dispatchEvent('playing');
+      }
       await page.locator('video').dispatchEvent('error');
       await page.clock.fastForward(3000);
     }
