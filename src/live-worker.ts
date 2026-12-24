@@ -5,6 +5,7 @@ import { canSwitch } from './catalog/live.ts';
 import { MANUAL_CHANNEL_ID } from './catalog/manual-channel.ts';
 import { config } from './config.ts';
 import { LiveBuffer } from './infrastructure/live-buffer.ts';
+import { LiveHlsOutput } from './infrastructure/live-hls-output.ts';
 import { remuxSource, resolveSource } from './infrastructure/live-source.ts';
 import { db, immediate } from './lib/db.ts';
 import { acquireWorkerLock } from './queue/worker-lock.ts';
@@ -43,6 +44,7 @@ interface Selection {
   stallAt?: number;
   controller: AbortController;
   buffer: LiveBuffer;
+  output: LiveHlsOutput;
 }
 
 function active(item: Selection) {
@@ -123,6 +125,7 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
       stallAt: undefined,
       controller: new AbortController(),
       buffer: new LiveBuffer(),
+      output: new LiveHlsOutput(),
     };
     armDeadline(selected);
   }
@@ -241,6 +244,7 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
         limit: row.max_height as number,
         controller: new AbortController(),
         buffer: new LiveBuffer(),
+        output: new LiveHlsOutput(),
       };
     });
     if (!next) return null;
@@ -262,7 +266,13 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
     return selected.buffer.join(res);
   }
 
-  return { select, join, stop, done };
+  function hls(generation: number, resource: string, seq: number) {
+    if (!selected || selected.generation !== generation || !current(selected))
+      return { status: 409 };
+    return selected.output.read(selected.buffer.snapshot(), generation, resource, seq);
+  }
+
+  return { select, join, hls, stop, done };
 }
 
 if (import.meta.main) {

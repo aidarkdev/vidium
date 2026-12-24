@@ -70,7 +70,7 @@ async function mountAdmin(page, state = adminState()) {
 function liveLabels(lang) {
   const keys = `title choose play stop volume fullscreen exit unknown offline
     error live current checked failed empty blocked stopped starting playing waiting
-    reconnecting ended interrupted unavailable limited switchFailed`;
+    reconnecting ended interrupted unavailable limited switchFailed mode noHls hlsFailed`;
   return Object.fromEntries(keys.split(/\s+/).map((key) => [key, translate(lang, `live.${key}`)]));
 }
 
@@ -400,7 +400,7 @@ browserTest('live player separates local intent, worker state and media events',
   });
   assert.equal(await quality(), '240p');
   assert.equal(await indicator(), labels.waiting);
-  await page.locator('input').fill('0.3');
+  await page.locator('[data-action="volume"]').fill('0.3');
   assert.equal(await page.evaluate(() => window.video.volume), 0.3);
   await page.getByText(labels.fullscreen).click();
   await page.waitForFunction(() => document.fullscreenElement?.className === 'live-player');
@@ -441,6 +441,11 @@ browserTest('live player separates local intent, worker state and media events',
     await tick();
     assert.equal(await indicator(), labels.playing);
   }
+  await page.clock.fastForward(31000);
+  await page.locator('video').dispatchEvent('error');
+  assert.equal(await indicator(), labels.interrupted);
+  await tick();
+  assert.equal(await indicator(), labels.playing);
   await page.evaluate(() => {
     window.limited = true;
     Object.defineProperty(document, 'hidden', { value: false });
@@ -475,6 +480,166 @@ browserTest('live player separates local intent, worker state and media events',
   await page.clock.fastForward(30000);
   assert.deepEqual(await beats(), before);
 });
+
+browserTest(
+  'live HLS choice is local, cancellable and bounded across generations',
+  async (page) => {
+    const labels = liveLabels('en');
+    await page.clock.install();
+    await page.setViewportSize({ width: 350, height: 700 });
+    await page.evaluate(() => {
+      localStorage.setItem('vidium.live.playbackMode', 'hls');
+      window.streams = [];
+      window.pending = [];
+      window.beats = [];
+      window.generation = 1;
+      HTMLMediaElement.prototype.canPlayType = () => 'maybe';
+      Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+        set(url) {
+          window.streams.push(url);
+        },
+      });
+      HTMLMediaElement.prototype.play = async function () {
+        this.dispatchEvent(new Event('playing'));
+        if (window.deferPlay)
+          await new Promise((_, reject) => {
+            window.rejectPlay = reject;
+          });
+      };
+      window.fetch = async (url, options) => {
+        if (url.includes('m3u8')) {
+          if (window.unavailable) return new Response(null, { status: 503 });
+          return new Promise((resolve) =>
+            window.pending.push(() => resolve(new Response('#EXTM3U'))),
+          );
+        }
+        if (url.endsWith('/heartbeat')) window.beats.push(JSON.parse(options.body));
+        if (url.endsWith('/switch')) window.switched = true;
+        const source = {
+          ok: true,
+          channels: [],
+          generation: window.generation,
+          status: window.statusValue || 'live',
+          channelId: 2,
+        };
+        return { ok: true, json: async () => source };
+      };
+    });
+    await mountRealPart(page, {
+      id: 'live-page',
+      partName: 'live-page',
+      state: { channels: [], labels, playbackMode: 'mp4' },
+    });
+    const hls = page.getByRole('radio', { name: 'HLS (Apple)' });
+    const mp4 = page.getByRole('radio', { name: 'MP4' });
+    const toggle = () => page.locator('[data-action="toggle"]').click();
+    const streams = () => page.evaluate(() => window.streams);
+    assert.ok(await hls.isChecked());
+    await mp4.check();
+    assert.equal(
+      await page.evaluate(() => localStorage.getItem('vidium.live.playbackMode')),
+      'mp4',
+    );
+    await hls.check();
+    assert.deepEqual(await streams(), []);
+    assert.equal(
+      await page.evaluate(() => window.beats.some((b) => b.playing) || window.pending.length),
+      0,
+    );
+    await toggle();
+    await mp4.check();
+    await page.evaluate(() => window.pending.shift()());
+    await page.clock.fastForward(6000);
+    assert.deepEqual(await streams(), ['/live/stream?generation=1']);
+    await hls.check();
+    await page.evaluate(() => {
+      window.deferPlay = true;
+      window.pending.shift()();
+    });
+    await page.clock.fastForward(6000);
+    assert.deepEqual(await streams(), [
+      '/live/stream?generation=1',
+      '/live/hls/index.m3u8?generation=1',
+    ]);
+    await page.evaluate(() => {
+      window.deferPlay = false;
+      window.generation = 2;
+      window.statusValue = 'reconnecting';
+    });
+    await page.clock.fastForward(3000);
+    await page.evaluate(() => window.rejectPlay(new DOMException('late', 'NotAllowedError')));
+    await mp4.check();
+    await hls.check();
+    await page.evaluate(() => {
+      window.statusValue = 'live';
+    });
+    await page.clock.fastForward(3000);
+    await toggle();
+    await page.evaluate(() => window.pending.shift()());
+    assert.equal((await streams()).length, 2);
+    await page.evaluate(() => {
+      window.unavailable = true;
+    });
+    await toggle();
+    await page.waitForFunction(
+      () => window.__VIDIUM_TEST__.instances['live-page'].state.stream === 2,
+    );
+    await page.clock.fastForward(46000);
+    assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.hlsFailed);
+    assert.ok(await hls.isChecked());
+    assert.equal(await page.evaluate(() => !!window.switched), false);
+    const count = await page.evaluate(() => window.beats.filter((b) => b.playing).length);
+    await page.clock.fastForward(30000);
+    assert.equal(await page.evaluate(() => window.beats.filter((b) => b.playing).length), count);
+    await page.evaluate(() => {
+      window.unavailable = false;
+    });
+    await toggle();
+    // The first failure is followed by stable playback. The next three
+    // count together, even when a long buffering interval separates them.
+    for (let i = 0; i < 4; i++) {
+      await page.evaluate(() => window.pending.shift()());
+      assert.equal((await streams()).at(-1), '/live/hls/index.m3u8?generation=2');
+      if (i === 1) await page.clock.fastForward(31000);
+      if (i === 2) {
+        await page.locator('video').dispatchEvent('waiting');
+        await page.clock.fastForward(31000);
+        await page.locator('video').dispatchEvent('playing');
+      }
+      await page.locator('video').dispatchEvent('error');
+      await page.clock.fastForward(3000);
+    }
+    assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.hlsFailed);
+    assert.equal(await page.evaluate(() => window.pending.length), 0);
+  },
+);
+
+for (const supported of [true, false])
+  browserTest(`live mode handles storage and support (${supported})`, async (page) => {
+    await page.evaluate((supported) => {
+      localStorage.setItem('vidium.live.playbackMode', 'hls');
+      if (supported)
+        Object.defineProperty(window, 'localStorage', {
+          get() {
+            throw new Error('disabled');
+          },
+        });
+      HTMLMediaElement.prototype.canPlayType = () => (supported ? 'probably' : '');
+      window.fetch = async () =>
+        Response.json({ ok: true, channels: [], status: 'idle', generation: 0 });
+    }, supported);
+    await mountRealPart(page, {
+      id: 'live-page',
+      partName: 'live-page',
+      state: { labels: liveLabels('ru'), channels: [], playbackMode: 'mp4' },
+    });
+    const hls = page.locator('[value="hls"]');
+    assert.ok(await page.locator('[value="mp4"]').isChecked());
+    assert.equal(await hls.isEnabled(), supported);
+    assert.equal(await page.locator('[data-ref="noHls"]').isVisible(), !supported);
+    if (supported) await hls.check();
+    assert.equal(await page.locator('video').getAttribute('src'), null);
+  });
 
 function cinemaState(isAdmin = true) {
   return {

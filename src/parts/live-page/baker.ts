@@ -8,6 +8,9 @@ export function bakeLivePage(lang: string) {
     'play',
     'stop',
     'volume',
+    'mode',
+    'noHls',
+    'hlsFailed',
     'fullscreen',
     'exit',
     'blocked',
@@ -40,6 +43,7 @@ export function bakeLivePage(lang: string) {
       failed: false,
       source: null,
       watching: null,
+      playbackMode: 'mp4',
       volume: 1,
     },
   };

@@ -85,6 +85,9 @@ interface RouteConfig {
 const routes: RouteConfig[] = [
   { method: 'get', path: '/live', handler: handleLive },
   { method: 'get', path: '/live/stream', handler: handleLiveStream },
+  { method: 'get', path: '/live/hls/index.m3u8', handler: handleLiveStream },
+  { method: 'get', path: '/live/hls/init.mp4', handler: handleLiveStream },
+  { method: 'get', path: '/live/hls/segment.m4s', handler: handleLiveStream },
   { method: 'get', path: '/api/live/status', handler: handleLiveStatus },
   { method: 'post', path: '/api/live/switch', handler: handleLiveSwitch },
   { method: 'get', path: '/cinema', handler: handleCinema },

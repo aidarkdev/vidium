@@ -38,16 +38,25 @@ export function handleLiveStatus(req: IncomingMessage, res: ServerResponse) {
 
 export function handleLiveStream(req: IncomingMessage, res: ServerResponse) {
   if (!requireSessionApi(req, res)) return;
-  const generation = Number(/^\/live\/stream\?generation=([1-9]\d*)$/.exec(req.url ?? '')?.[1]);
-  if (!positiveId(generation)) return json(res, 400, { error: 'invalid request' });
+  const match =
+    /^\/live\/(stream|hls\/index\.m3u8|hls\/init\.mp4|hls\/segment\.m4s)\?generation=([1-9]\d*)(?:&seq=([1-9]\d*))?$/.exec(
+      req.url ?? '',
+    );
+  const generation = Number(match?.[2]);
+  const seq = Number(match?.[3]);
+  const segment = match?.[1] === 'hls/segment.m4s';
+  if (!match || !positiveId(generation) || (segment ? !positiveId(seq) : match[3] !== undefined))
+    return json(res, 400, { error: 'invalid request' });
   const current = liveStatus();
   if (current.status !== 'live' || current.generation !== generation) {
     return json(res, 409, { error: 'stale_generation' });
   }
   if (!process.env.LIVE_SOCKET) return json(res, 503, { error: 'unavailable' });
+  const resource = segment ? `segment/${seq}` : match[1] === 'hls/init.mp4' ? 'init' : 'index';
+  const path = match[1] === 'stream' ? generation : `hls/${generation}/${resource}`;
   res.writeHead(200, {
     'Cache-Control': 'no-store',
-    'X-Accel-Redirect': `/protected_live/${generation}`,
+    'X-Accel-Redirect': `/protected_live/${path}`,
   });
   res.end();
 }

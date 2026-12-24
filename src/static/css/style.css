@@ -9,7 +9,7 @@
 .live-player {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto auto auto;
+  grid-template-rows: minmax(0, 1fr) auto auto auto auto;
   gap: 0.5rem;
   text-align: center;
   background: var(--surface-panel-bg);
@@ -40,6 +40,25 @@
 .live-controls input {
   vertical-align: middle;
   width: 7rem;
+}
+
+.live-mode {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.live-mode label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.5rem;
+  gap: 0.4rem;
+}
+
+.live-mode small[hidden] {
+  display: none;
 }
 
 .live-page .btn {
