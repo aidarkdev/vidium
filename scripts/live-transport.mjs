@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHttpHarness } from './tests/http-test-helpers.mjs';
 
 const h = await createHttpHarness('live-stand', {
-  // The player scenario keeps the catalog open for a full minute after Stop.
-  SESSION_MAX_AGE: '300000',
+  // Include the idle minute and the longer recovery scenario.
+  SESSION_MAX_AGE: '600000',
   YTDLP_PROXY: 'socks5h://127.0.0.1:1',
   PROXY_STATUS_PATH: '/unused',
 });
@@ -33,6 +33,13 @@ try {
   writeFileSync(
     `${bin}/yt-dlp`,
     `#!/bin/sh
+if [ -f "${dir}/proxy-down" ]; then echo ProxyError >&2; exit 1; fi
+if [ -f "${dir}/ended" ]; then echo '{"id":"livevideo01","live_status":"post_live"}'; exit; fi
+if [ -f "${dir}/expired" ]; then
+  rm "${dir}/expired"
+  echo '{"id":"livevideo01","live_status":"is_live","formats":[{"protocol":"m3u8","url":"https://private.invalid/live?expire=1","height":360,"vcodec":"avc1.4","acodec":"mp4a.40.2"}]}'
+  exit
+fi
 case "$*" in
   *--flat-playlist*) echo '{"entries":[{"id":"livevideo01","live_status":"is_live"}]}' ;;
   *--dump-json*) echo '{"id":"livevideo01","live_status":"is_live","title":"News","formats":[{"protocol":"m3u8","url":"https://private.invalid/live","height":360,"vcodec":"avc1.4","acodec":"mp4a.40.2"}]}' ;;
@@ -131,8 +138,8 @@ http {
     });
   const select = (viewer, channelId) => call('/api/live/switch', viewer, { channelId });
   const stream = (gen, viewer) => call(`/live/stream?generation=${gen}`, viewer);
-  async function waitFor(check) {
-    for (let i = 0; i < 100; i++) {
+  async function waitFor(check, seconds = 10) {
+    for (let i = 0; i < seconds * 10; i++) {
       if (await check()) return;
       await delay(100);
     }
@@ -247,7 +254,8 @@ http {
   await (await watch(3, 0)).cancel();
   assert.equal(journal().match(/live service ready/g)?.length, 2);
   console.log('second activation only after a new selection');
-  if (process.argv.includes('--player')) {
+  const recovery = process.argv.includes('--recovery');
+  if (process.argv.includes('--player') || recovery) {
     const { chromium } = await import('playwright-core');
     const browser = await chromium.launch({
       executablePath: process.env.VIDIUM_CHROMIUM_PATH || '/usr/bin/google-chrome',
@@ -262,17 +270,19 @@ http {
       };
       const [a, b] = await Promise.all([open(0), open(2)]);
       const playing = (page, gen) =>
-        page.waitForFunction((generation) => {
-          const video = document.querySelector('video');
-          const height = generation === 5 ? 480 : 360;
-          return (
-            video?.src.endsWith(`generation=${generation}`) &&
-            video.videoHeight === height &&
-            document.querySelector('[data-ref="quality"]').textContent === `${height}p` &&
-            video.currentTime > 0 &&
-            !video.paused
-          );
-        }, gen);
+        page.waitForFunction(
+          ({ generation, height }) => {
+            const video = document.querySelector('video');
+            return (
+              video?.src.endsWith(`generation=${generation}`) &&
+              video.videoHeight === height &&
+              document.querySelector('[data-ref="quality"]').textContent === `${height}p` &&
+              video.currentTime > 0 &&
+              !video.paused
+            );
+          },
+          { generation: gen, height: gen === 5 && !recovery ? 480 : 360 },
+        );
       const switchTo = async (index) => {
         h.db.prepare('UPDATE channel_live_status SET checked_at=?').run(Date.now());
         await a.locator(`[data-id="${channels[index]}"]`).click();
@@ -280,38 +290,107 @@ http {
       const toggle = (page) => page.locator('[data-action="toggle"]').click();
       await Promise.all([playing(a, 3), playing(b, 3)]);
       console.log('two viewers decoding A');
-      await delay(15000);
-      await switchTo(1);
-      await Promise.all([playing(a, 4), playing(b, 4)]);
-      await toggle(b);
-      console.log('both followed B; second stopped');
-      await delay(15000);
-      // Keep the advertised height at 360p to verify correction from decoded metadata.
-      writeFileSync(`${dir}/480p`, '');
-      await switchTo(2);
-      await playing(a, 5);
-      await b.getByText('third · News').waitFor();
-      assert.equal(await b.locator('video').getAttribute('src'), null);
-      await toggle(b);
-      await playing(b, 5);
-      assert.equal((await (await call('/api/live/status')).json()).generation, 5);
-      await Promise.all([toggle(a), b.locator('video').evaluate((video) => video.pause())]);
-      await b.getByText('Stopped on this device').waitFor();
-      assert.equal(await b.locator('video').getAttribute('src'), null);
-      console.log('second rejoined C; checking idle expiry after Stop and native pause');
-      const activity = () =>
-        h.db.prepare('SELECT page_active_at, player_active_at FROM live_state').get();
-      const last = activity().player_active_at;
-      assert.ok(last);
-      await delay(55000);
-      assert.equal(activity().player_active_at, last);
-      await delay(7000);
-      assert.equal(activity().player_active_at, null);
-      assert.ok(activity().page_active_at > last + 45000);
-      assert.equal((await (await call('/api/live/status')).json()).status, 'idle');
-      assert.equal(pid(), 0);
-      await Promise.all([a, b].map((page) => page.getByText('Choose a channel').waitFor()));
-      console.log('catalog activity did not keep the service alive');
+      if (recovery) {
+        const child = () =>
+          Number(readFileSync(`${dir}/children`, 'utf8').trim().split('\n').at(-1));
+        const status = async () => (await call('/api/live/status')).json();
+        let since;
+        async function fault(name, signal) {
+          since = Date.now();
+          const old = child();
+          const target = signal === 'worker' ? pid() : old;
+          assert.ok(Number.isSafeInteger(target) && target > 1);
+          if (name) writeFileSync(`${dir}/${name}`, '');
+          process.kill(target, signal === 'worker' ? 'SIGKILL' : signal);
+          await waitFor(() => {
+            try {
+              process.kill(-old, 0);
+              return false;
+            } catch (err) {
+              return err.code === 'ESRCH';
+            }
+          }, 30);
+          console.log(`${name || signal}: old group gone after ${Date.now() - since}ms`);
+        }
+        async function expect(generation, state, seconds) {
+          await waitFor(async () => {
+            const row = await status();
+            return row.status === state && row.generation === generation;
+          }, seconds);
+          console.log(`${generation} ${state} +${Date.now() - since}ms`);
+        }
+        await fault('expired', 'SIGKILL');
+        await expect(4, 'reconnecting');
+        await expect(5, 'reconnecting');
+        await Promise.all([playing(a, 5), playing(b, 5)]);
+        await expect(5, 'live');
+        await toggle(b);
+        await fault(null, 'SIGSTOP');
+        await expect(6, 'reconnecting');
+        await playing(a, 6);
+        await expect(6, 'live');
+        assert.equal(await b.locator('video').getAttribute('src'), null);
+        await fault('ended', 'SIGKILL');
+        await expect(7, 'reconnecting');
+        await expect(7, 'ended', 30);
+        await a.getByText('Broadcast ended').waitFor();
+        assert.equal(
+          h.db.prepare('SELECT status FROM channel_live_status WHERE channel_id=?').get(channels[0])
+            .status,
+          'offline',
+        );
+        unlinkSync(`${dir}/ended`);
+        const restart = async (gen) => {
+          await waitFor(() => !pid());
+          h.db.prepare('UPDATE channel_live_status SET checked_at=?').run(Date.now());
+          assert.equal((await select(0, channels[1])).status, 200);
+          await (await watch(gen, 0)).cancel();
+        };
+        await restart(8);
+        await fault(null, 'worker');
+        await expect(8, 'error');
+        await passive(8);
+        await delay(15000);
+        await restart(9);
+        await fault('proxy-down', 'SIGKILL');
+        for (const gen of [10, 11, 12, 13]) await expect(gen, 'reconnecting', 20);
+        await expect(13, 'error', 30);
+        await waitFor(() => !pid());
+        console.log(`service stopped +${Date.now() - since}ms`);
+      } else {
+        await delay(15000);
+        await switchTo(1);
+        await Promise.all([playing(a, 4), playing(b, 4)]);
+        await toggle(b);
+        console.log('both followed B; second stopped');
+        await delay(15000);
+        // Keep the advertised height at 360p to verify correction from decoded metadata.
+        writeFileSync(`${dir}/480p`, '');
+        await switchTo(2);
+        await playing(a, 5);
+        await b.getByText('third · News').waitFor();
+        assert.equal(await b.locator('video').getAttribute('src'), null);
+        await toggle(b);
+        await playing(b, 5);
+        assert.equal((await (await call('/api/live/status')).json()).generation, 5);
+        await Promise.all([toggle(a), b.locator('video').evaluate((video) => video.pause())]);
+        await b.getByText('Stopped on this device').waitFor();
+        assert.equal(await b.locator('video').getAttribute('src'), null);
+        console.log('second rejoined C; checking idle expiry after Stop and native pause');
+        const activity = () =>
+          h.db.prepare('SELECT page_active_at, player_active_at FROM live_state').get();
+        const last = activity().player_active_at;
+        assert.ok(last);
+        await delay(55000);
+        assert.equal(activity().player_active_at, last);
+        await delay(7000);
+        assert.equal(activity().player_active_at, null);
+        assert.ok(activity().page_active_at > last + 45000);
+        assert.equal((await (await call('/api/live/status')).json()).status, 'idle');
+        assert.equal(pid(), 0);
+        await Promise.all([a, b].map((page) => page.getByText('Choose a channel').waitFor()));
+        console.log('catalog activity did not keep the service alive');
+      }
     } finally {
       await browser.close();
     }

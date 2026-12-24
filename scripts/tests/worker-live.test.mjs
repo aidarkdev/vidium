@@ -64,7 +64,10 @@ function viewer() {
   });
 }
 
-function fixture(t, resolve = async (url, limit) => ({ title: url, height: limit - 120 })) {
+function fixture(
+  t,
+  resolve = async (url, limit) => ({ id: 'livevideo01', title: url, height: limit - 120 }),
+) {
   const runs = [];
   const worker = createLiveWorker(resolve, (source, signal, push) => {
     const exit = Promise.withResolvers();
@@ -77,6 +80,15 @@ function fixture(t, resolve = async (url, limit) => ({ title: url, height: limit
     return done;
   });
   return { worker, runs };
+}
+
+function progress(t, run, ms, start = 10) {
+  while (ms >= 10000) {
+    t.mock.timers.tick(10000);
+    run.push(fragment(start++));
+    ms -= 10000;
+  }
+  t.mock.timers.tick(ms);
 }
 
 test('one owner, one remux, last selection wins during slow termination', async (t) => {
@@ -179,9 +191,9 @@ test('60 seconds from acceptance or playback heartbeat, independent of page acti
     run.push(video);
     const res = viewer();
     assert.ok(worker.join(gen, res) > 0);
-    t.mock.timers.tick(29000);
+    progress(t, run, 29000);
     recordLiveActivity(true, playing && gen);
-    if (playing) t.mock.timers.tick(59000);
+    if (playing) progress(t, run, 59000, 20);
     assert.equal(state().status, 'live');
     assert.ok(state().worker_fresh_until > Date.now());
     t.mock.timers.tick(1000);
@@ -203,9 +215,9 @@ test('repeat selection at 59s renews the full grace period without restarting', 
   run.push(video);
   const res = viewer();
   assert.ok(worker.join(generation, res) > 0);
-  t.mock.timers.tick(59000);
+  progress(t, run, 59000);
   assert.equal(worker.select(a), generation);
-  t.mock.timers.tick(59999);
+  progress(t, run, 59999, 20);
   assert.equal(state().status, 'live');
   assert.equal(runs.length, 1);
   assert.ok(!run.signal.aborted && !res.destroyed);
@@ -258,15 +270,345 @@ test('live status follows keyframe loss and recovery without interrupting viewer
   assert.ok(!connected.destroyed);
 });
 
-test('truncated EOF releases ownership without retry', async (t) => {
+function recoveryClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
+  return async (ms) => {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+}
+
+test('truncated EOF starts recovery; switch during backoff cancels it', async (t) => {
+  const tick = recoveryClock(t);
   const { worker, runs } = fixture(t);
-  worker.select(a);
+  const gen = worker.select(a);
   await setImmediate();
   runs[0].push(video.subarray(0, 10));
   runs[0].exit.resolve();
+  await tick(0);
+  assert.equal(state().status, 'reconnecting');
+  assert.equal(state().generation, gen + 1);
+  await tick(2999);
+  assert.equal(runs.length, 1);
+  assert.equal(worker.select(b), gen + 2);
+  await tick(1);
+  runs[1].push(video);
+  await tick(5000);
+  assert.equal(state().channel_id, b);
+  assert.equal(state().status, 'live');
+  assert.equal(runs.length, 2);
+});
+
+test('only complete fragments refresh watchdog; wait for cleanup, fence late bytes', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  const gen = worker.select(a);
+  await tick(0);
+  const old = runs[0];
+  await tick(39000);
+  old.push(video);
+  const viewers = [viewer(), viewer()];
+  for (const v of viewers) assert.ok(worker.join(gen, v));
+  await tick(19000);
+  old.push(fragment(10).subarray(0, -1));
+  assert.equal(state().status, 'live');
+  await tick(1000);
+  assert.equal(state().status, 'reconnecting');
+  assert.ok(old.signal.aborted && viewers.every((v) => v.destroyed));
+  assert.equal(recordLiveActivity(false, gen), false);
+  assert.ok(recordLiveActivity(false, gen + 1));
+  await tick(4000);
+  assert.equal(runs.length, 1);
+  old.exit.resolve();
+  await tick(0);
+  await tick(3000);
+  runs[1].push(video);
+  old.push(video);
+  assert.equal(state().generation, gen + 1);
+  assert.equal(state().status, 'live');
+  assert.equal(worker.join(gen, viewer()), 0);
+  for (const v of [viewer(), viewer()]) assert.ok(worker.join(gen + 1, v));
+});
+
+test('silent startup expires after 40 seconds and a new choice supersedes cleanup', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  const first = worker.select(a);
+  await tick(0);
+  runs[0].push(video.subarray(0, video.indexOf('moof') - 4));
+  await tick(40000);
+  assert.equal(state().status, 'reconnecting');
+  assert.ok(runs[0].signal.aborted);
+  assert.equal(worker.select(b), first + 2);
+  await tick(5000);
+  assert.equal(runs.length, 1);
+  runs[0].exit.resolve();
+  await tick(0);
+  runs[1].push(video);
+  assert.equal(state().channel_id, b);
+  assert.equal(state().status, 'live');
+});
+
+test('EOF refreshes the same broadcast; confirmed end updates cache atomically', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t, async (_url, _limit, _signal, id) =>
+    id ? null : { id: 'livevideo01', title: 'news', height: 360 },
+  );
+  const gen = worker.select(a);
+  await tick(0);
+  runs[0].push(video);
+  runs[0].exit.resolve();
+  await tick(0);
+  assert.equal(state().status, 'reconnecting');
+  await tick(3000);
+  await worker.done;
+  assert.equal(state().status, 'ended');
+  assert.equal(state().generation, gen + 1);
+  assert.equal(state().worker_fresh_until, null);
+  const cache = db.prepare('SELECT * FROM channel_live_status WHERE channel_id=?').get(a);
+  assert.equal(cache.status, 'offline');
+  assert.equal(cache.checked_at, Date.now());
+  assert.equal(cache.title, null);
+  assert.equal(runs.length, 1);
+});
+
+test('proxy failures exhaust four retries; playback cannot extend the recovery deadline', async (t) => {
+  const tick = recoveryClock(t);
+  for (const hang of [false, true]) {
+    let calls = 0;
+    const { worker } = fixture(t, async (_url, _limit, signal) => {
+      calls++;
+      if (hang && calls === 2) await once(signal, 'abort');
+      throw new Error('yt-dlp exited with code 1: proxy_connection_failed');
+    });
+    const gen = worker.select(a);
+    await tick(0);
+    for (const ms of [3000, 6000, 12000, 24000]) {
+      assert.equal(state().status, 'reconnecting');
+      assert.ok(recordLiveActivity(false, state().generation));
+      await tick(ms);
+    }
+    if (hang) {
+      await tick(14999);
+      assert.equal(state().status, 'reconnecting');
+      await tick(1);
+    }
+    assert.equal(await worker.done, 'error');
+    assert.equal(state().generation, gen + (hang ? 1 : 4));
+    assert.equal(state().status, 'error');
+    assert.equal(calls, hang ? 2 : 5);
+  }
+});
+
+test('reselecting during recovery follows a new broadcast on the same channel', async (t) => {
+  const tick = recoveryClock(t);
+  const cache = db.prepare(`INSERT OR REPLACE INTO channel_live_status
+    (channel_id,status,check_started_at,checked_at,youtube_id) VALUES (?,'live',1,?,?)`);
+  t.after(() => db.prepare('DELETE FROM channel_live_status WHERE channel_id=?').run(b));
+  const { worker, runs } = fixture(t, async (_url, height, _signal, id) => ({
+    id,
+    height,
+    title: id,
+  }));
+  const select = () => worker.select(b, Date.now() + 5000);
+  cache.run(b, Date.now(), 'livevideo01');
+  const first = select();
+  await tick(0);
+  runs[0].push(video);
+  runs[0].exit.resolve();
+  await tick(0);
+  assert.equal(state().status, 'reconnecting');
+  assert.equal(select(), first + 1);
+  cache.run(b, Date.now(), 'livevideo02');
+  assert.equal(select(), first + 2);
+  await tick(0);
+  runs[1].push(video);
+  await tick(3000);
+  assert.deepEqual(
+    runs.map((run) => run.source.id),
+    ['livevideo01', 'livevideo02'],
+  );
+  assert.equal(state().title, 'livevideo02');
+  assert.equal(state().status, 'live');
+});
+
+test('two fragments 16 seconds apart followed by EOF exhaust retries even with viewers', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  const first = worker.select(a);
+  await tick(0);
+  for (const [i, ms] of [3000, 6000, 12000, 24000, 0].entries()) {
+    const run = runs[i];
+    run.push(video.subarray(0, video.indexOf('moof') - 4));
+    run.push(fragment(0));
+    await tick(16000);
+    run.push(fragment(1));
+    assert.ok(recordLiveActivity(false, first + i));
+    run.exit.resolve();
+    await tick(0);
+    assert.equal(state().status, ms ? 'reconnecting' : 'error');
+    await tick(ms);
+  }
+  assert.equal(await worker.done, 'error');
+  assert.equal(runs.length, 5);
+});
+
+test('a long gap or a batched burst does not count as stable playback', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await tick(0);
+  runs[0].exit.reject(new Error('interrupted'));
+  await tick(0);
+  await tick(3000);
+  const run = runs[1];
+  run.push(video.subarray(0, video.indexOf('moof') - 4));
+  run.push(fragment(0));
+  await tick(11000);
+  run.push(fragment(1));
+  await tick(2000);
+  run.push(fragment(2));
+  await tick(2000);
+  run.push(fragment(3));
+  run.exit.resolve();
+  await tick(0);
+  await tick(3000);
+  assert.equal(runs.length, 2);
+  await tick(3000);
+  runs[2].push(video);
+  await tick(8000);
+  runs[2].push(fragment(3));
+  await tick(8000);
+  runs[2].push(fragment(4));
+  runs[2].exit.resolve();
+  await tick(0);
+  await tick(3000);
+  assert.equal(runs.length, 3);
+});
+
+test('steady fragment delivery restores the initial retry delay', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await tick(0);
+  runs[0].exit.reject(new Error('interrupted'));
+  await tick(0);
+  await tick(3000);
+  const run = runs[1];
+  run.push(video.subarray(0, video.indexOf('moof') - 4));
+  for (let i = 0; i < 4; i++) {
+    if (i) await tick(5000);
+    run.push(fragment(i));
+  }
+  run.exit.resolve();
+  await tick(0);
+  await tick(3000);
+  assert.equal(runs.length, 3);
+});
+
+test('brief bursts cannot keep renewing recovery', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await tick(0);
+  for (const [i, ms] of [3000, 6000, 12000, 24000, 0].entries()) {
+    runs[i].push(video);
+    runs[i].exit.reject(new Error('url_expired'));
+    await tick(0);
+    await tick(ms);
+  }
   assert.equal(await worker.done, 'error');
   assert.equal(state().status, 'error');
-  assert.equal(runs.length, 1);
+  assert.equal(runs.length, 5);
+});
+
+test('shutdown, disablement and inactivity cancel backoff without another start', async (t) => {
+  const tick = recoveryClock(t);
+  for (const action of ['stop', 'disable', 'inactive']) {
+    const { worker, runs } = fixture(t);
+    worker.select(a);
+    await tick(0);
+    runs[0].push(video);
+    progress(t, runs[0], 59000);
+    runs[0].exit.reject(new Error('interrupted'));
+    await tick(0);
+    assert.equal(state().status, 'reconnecting');
+    if (action === 'stop') worker.stop();
+    if (action === 'disable') setChannelLiveEnabled(a, false);
+    await tick(1000);
+    assert.equal(await worker.done, 'idle');
+    assert.equal(state().status, 'idle');
+    assert.equal(runs.length, 1);
+    setChannelLiveEnabled(a, true);
+  }
+});
+
+test('only explicit end metadata for the selected video confirms completion', async () => {
+  const { resolveSource, remuxSource } = await import('../../src/infrastructure/live-source.ts');
+  const signal = new AbortController().signal;
+  const id = 'livevideo01';
+  const resolve = async (live_status, videoId = id) => {
+    const result = {
+      id: videoId,
+      live_status,
+      title: 'News',
+      formats: [
+        {
+          protocol: 'm3u8',
+          url: 'https://private.invalid/expire/1/live',
+          height: 360,
+          vcodec: 'avc1.4',
+          acodec: 'mp4a.40.2',
+        },
+      ],
+    };
+    await writeFile(
+      join(h.temporaryDirectory, 'bin', 'yt-dlp'),
+      `#!/bin/sh
+case "$*" in
+  *--flat-playlist*) exit 1 ;;
+  *watch?v=${id}) echo '${JSON.stringify(result)}' ;;
+  *) exit 1 ;;
+esac
+`,
+    );
+    return resolveSource('https://www.youtube.com/@one', 360, signal, id);
+  };
+  for (const status of ['was_live', 'post_live']) assert.equal(await resolve(status), null);
+  await assert.rejects(resolve('was_live', 'livevideo02'), /unexpected stream/);
+  await assert.rejects(resolve('not_live'), /unknown live status/);
+  const source = await resolve('is_live');
+  assert.equal(source.id, id);
+  await assert.rejects(
+    remuxSource(source, signal, () => {}),
+    /url_expired/,
+  );
+  source.formats[0].url = 'https://private.invalid/live';
+  await assert.rejects(
+    remuxSource(source, signal, () => {}),
+    /proxy_connection_failed/,
+  );
+});
+
+test('confirmed end preserves a newer broadcast in the same channel', async (t) => {
+  t.after(() => db.prepare('DELETE FROM channel_live_status WHERE channel_id=?').run(a));
+  const cache = db.prepare(`INSERT OR REPLACE INTO channel_live_status
+    (channel_id,status,check_started_at,checked_at,youtube_id) VALUES (?,'live',1,?,?)`);
+  cache.run(a, Date.now(), 'livevideo01');
+  const pending = Promise.withResolvers();
+  const { worker } = fixture(t, async (_url, _limit, _signal, id) => {
+    assert.equal(id, 'livevideo01');
+    return pending.promise;
+  });
+  worker.select(a);
+  cache.run(a, Date.now(), 'livevideo02');
+  pending.resolve(null);
+  await worker.done;
+  assert.equal(state().status, 'ended');
+  assert.equal(
+    db.prepare('SELECT youtube_id FROM channel_live_status WHERE channel_id=?').get(a).youtube_id,
+    'livevideo02',
+  );
 });
 
 test('CLI SIGTERM drains the actual child group while a normal download completes', async (t) => {

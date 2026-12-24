@@ -275,7 +275,8 @@ Examples:
 the sortable channel list. The page bakes the same enabled channels as the
 API. On visible mount, return to the tab and every 15 seconds while visible,
 it reads the list and sends a page-only heartbeat. Hiding or destroying the
-page cancels both requests and the interval. Playback is pending stage 09.
+page cancels both requests and the interval. Active players poll status every
+three seconds and follow generation changes until a local Stop.
 
 `POST /api/live/heartbeat` checks the session and standard Origin guard. Each
 true flag refreshes its own shared timestamp in `live_state`; false leaves it
@@ -432,16 +433,36 @@ Each accepted change increments `live_state.generation` in SQLite and samples
 the saved height limit. `starting` becomes `live` once the buffer can serve a
 keyframe. If the buffer loses its last usable keyframe the status returns to
 `starting` until viewers can join again. Existing viewers stay connected.
-Repeat selections within the activity window renew it for 60 seconds without
-changing generation or restarting the source. After expiry a selection starts
-a new generation.
+Repeat selections of the same broadcast renew activity for 60 seconds without
+restarting the source. A new selection after expiry or with a different
+discovered video ID starts a new generation, even on the same channel.
 The worker checks ownership on data and every second, refreshing
 `worker_fresh_until` for five seconds. A switch closes viewers immediately
 and waits for child cleanup before starting the latest selection. The grace
 period is 60 seconds from acceptance or the last playback heartbeat. Page
-activity does not extend it. Timeout, normal EOF and shutdown leave `idle`;
-source failure leaves `error`. Neither resets the generation. See the
+activity does not extend it. Inactivity and shutdown leave `idle`.
+Source recovery and terminal states are described below. See the
 [command interface and verification](live/07-worker.md#результат).
+
+### Live recovery (stage 10, staging only)
+
+The worker pins the discovered video ID, or obtains it on the first resolution
+when absent. Each retry fetches fresh metadata for that ID through the live
+yt-dlp executor. Only matching `post_live` or `was_live` metadata confirms
+`ended`. The same transaction marks the channel offline unless discovery has
+already found another broadcast. EOF, a refused URL, a proxy failure or a
+stalled FFmpeg starts recovery. The watchdog allows 40 seconds for the first
+complete fragment and 20 seconds between fragments.
+
+`reconnecting` increments the generation and preserves playback activity.
+The old buffer closes and the worker waits for cleanup before retrying after
+3, 6, 12 and 24 seconds. Startup and each uninterrupted recovery window have
+a 60-second deadline including metadata and process startup. The retry count
+resets after at least four deliveries of complete fragments spanning 15 seconds
+with a usable keyframe and no gap over 10 seconds. A batch counts once.
+Exhaustion leaves `error`; a new selection can start the service again.
+Only fixed failure categories and generations are logged. See the
+[recovery stand](live/10-recovery.md#результат).
 
 ### Live transport (stage 08, staging only)
 

@@ -74,6 +74,7 @@ async function handshake(socket: Socket, auth: Buffer | null, host: string, port
 /** Loopback-only HTTP GET and HTTPS CONNECT adapter for FFmpeg inputs. */
 export async function startHttpSocksProxy(input: string) {
   const proxy = settings(input);
+  let tunnelFailed = false;
   const sockets = new Set<Socket>();
   function track(socket: Socket) {
     sockets.add(socket);
@@ -91,6 +92,7 @@ export async function startHttpSocksProxy(input: string) {
       await handshake(socket, proxy.auth, host, port);
       return socket;
     } catch {
+      tunnelFailed = true;
       socket.destroy();
       throw new Error('SOCKS connection failed');
     } finally {
@@ -162,6 +164,9 @@ export async function startHttpSocksProxy(input: string) {
     server.listen(0, '127.0.0.1', resolve);
   });
   return {
+    get tunnelFailed() {
+      return tunnelFailed;
+    },
     url: `http://127.0.0.1:${server.address()?.port}`,
     close: () =>
       new Promise<void>((resolve) => {

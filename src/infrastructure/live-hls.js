@@ -92,6 +92,11 @@ function rewrite(text, input) {
   return lines.join('\n');
 }
 
+export function expired(url) {
+  const match = /[/?&]expire[=/](\d+)/.exec(url);
+  return !!match && Number(match[1]) * 1000 <= Date.now();
+}
+
 export async function startHlsGateway(formats, proxy, fail, ca, log) {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(proxy)) throw new Error('invalid_proxy');
   const agent = new Agent({
@@ -128,6 +133,7 @@ export async function startHlsGateway(formats, proxy, fail, ca, log) {
       request.on('error', () => response.destroy());
       const status = response.statusCode;
       if (status === 403 || status === 429) reason = 'source_refused';
+      if (status === 410 || (status === 403 && expired(url.href))) reason = 'url_expired';
       if (status !== 200 && status !== 206) throw new Error();
       const chunks = [];
       let size = 0;

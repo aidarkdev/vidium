@@ -17,12 +17,13 @@ declare function fetch(url: string, init?: Record<string, unknown>): Promise<Fet
 
 declare class AbortController {
   signal: AbortSignal;
-  abort(): void;
+  abort(reason?: unknown): void;
 }
 
 declare class AbortSignal {
   static any(signals: AbortSignal[]): AbortSignal;
   readonly aborted: boolean;
+  readonly reason: unknown;
   static timeout(ms: number): AbortSignal;
   throwIfAborted(): void;
   addEventListener(event: 'abort', listener: () => void, options: { once: boolean }): void;
@@ -41,6 +42,13 @@ declare function setTimeout(handler: () => void, timeout?: number): unknown;
 declare function clearTimeout(id: unknown): void;
 declare function setInterval(handler: () => void, timeout?: number): unknown;
 declare function clearInterval(id: unknown): void;
+
+declare module 'node:timers/promises' {
+  const timers: {
+    setTimeout(ms: number, value: undefined, options: { signal: AbortSignal }): Promise<void>;
+  };
+  export default timers;
+}
 
 declare const process: {
   pid: number;
