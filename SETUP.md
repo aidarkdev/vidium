@@ -20,7 +20,7 @@ The wrapper:
 - Runs `apt update` without a full OS upgrade
 - Installs pinned Node.js 24 from the official release tarball, pinned yt-dlp, and Ubuntu-packaged nginx, certbot, and curl
 - Creates `data/` and `media/` directories with correct ownership
-- Sets up nginx config with static file serving and media proxy
+- Sets up nginx config with static file serving, media proxy and an internal live location
 - Creates the unprivileged `vidium` system account and systemd units configured to run as it
 - Creates `.env` only when it is absent; an existing file is preserved and its owner/mode are corrected
 - Leaves the vidium services stopped until they are explicitly enabled below
@@ -64,6 +64,13 @@ If you configure a cookies file, make it readable only by the service account: `
 sudo systemctl enable --now vidium-server vidium-worker vidium-proxy-check.timer
 ```
 
+**Live (isolated staging only until stage 12):** setup installs the live
+units and sets `LIVE_SOCKET` through systemd. Leave it out of `.env`.
+Keep channels disabled on public hosts. On a private stand, configure
+`YTDLP_PROXY=socks5h://127.0.0.1:PORT` with the actual local SOCKS port,
+then enable `vidium-live.socket` with `sudo systemctl enable --now vidium-live.socket`.
+The service starts on selection. See [existing hosts, checks and rollback](docs/deploy.md#shared-live-stream).
+
 Check status:
 
 ```bash
@@ -98,6 +105,11 @@ sudo journalctl -u vidium-worker -f
 After crawling finishes (1-3 minutes per channel), refresh the page — video cards with thumbnails will appear.
 
 ## 6. Using vidium
+
+On the live stand, enable a channel and choose the next height limit
+(360p or 480p) in `/admin`. Any signed-in viewer can switch `/live` for
+everyone. Stop disconnects just that viewer. With no playback heartbeat
+the source shuts down after 60 seconds.
 
 - **Feed** — shows all videos sorted by date, filterable by tags
 - **Add video** (admin) — submit a YouTube URL and leave the form open to see queue progress and the result. The worker fetches metadata. Closing the form stops updates but the job continues; resubmitting the same link checks for an existing video or joins an active job. Refresh the feed after success.

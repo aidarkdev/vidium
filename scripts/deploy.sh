@@ -63,6 +63,13 @@ echo "=== Preparing static assets ==="
 node "${ROOT}/scripts/prepare-static.ts"
 
 if [ "${STATIC_ONLY}" != "true" ]; then
+  echo "=== Quiescing live streaming before source sync ==="
+  ssh "${VPS}" bash -s <<'LIVE'
+set -euo pipefail
+if [ -f /etc/systemd/system/vidium-live.socket ]; then
+  systemctl stop vidium-live.socket vidium-live.service
+fi
+LIVE
   echo "=== Syncing server code ==="
   rsync -av --delete --chown=root:vidium --chmod=D750,F640 \
     --include='/src/***' \
@@ -82,7 +89,7 @@ rsync -av --delete --chown=root:vidium --chmod=D750,F640 \
   "${ROOT}/tmp/vidium-static/" "${VPS}:${APP_DIR}/deploy/"
 
 echo "=== Restarting and checking services ==="
-ssh "${VPS}" bash -s -- "${APP_DIR}" "${REVISION}" <<'REMOTE'
+ssh "${VPS}" bash -s -- "${APP_DIR}" "${REVISION}" "${STATIC_ONLY}" <<'REMOTE'
 set -euo pipefail
 
 APP_DIR="$1"
@@ -129,6 +136,10 @@ if [ "${healthy}" != "true" ]; then
 fi
 
 check_services
+if [ "${3:-false}" != true ] && systemctl is-enabled --quiet vidium-live.socket; then
+  systemctl start vidium-live.socket
+  systemctl is-active --quiet vidium-live.socket
+fi
 printf '%s\n' "${REVISION}" > "${APP_DIR}/.deployed-revision"
 chown root:vidium "${APP_DIR}/.deployed-revision"
 chmod 0640 "${APP_DIR}/.deployed-revision"

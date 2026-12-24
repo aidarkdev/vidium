@@ -8,6 +8,18 @@ import { test } from 'node:test';
 const deploy = await readFile(new URL('../deploy.sh', import.meta.url), 'utf8');
 const remote = deploy.split("<<'REMOTE'\n")[1].split('\nREMOTE')[0];
 
+test('full deploy stops live activation and service before rsync; stop failure aborts', () => {
+  const prepare = deploy.split("<<'LIVE'\n")[1].split('\nLIVE')[0];
+  assert.ok(deploy.indexOf(prepare) > deploy.indexOf('quality?.status'));
+  assert.ok(deploy.indexOf(prepare) < deploy.indexOf('rsync -av'));
+  const result = spawnSync('bash', {
+    input: `systemctl() { echo "$*"; return 7; }\n${prepare.replace('/etc/systemd/system/vidium-live.socket', 'package.json')}`,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 7);
+  assert.equal(result.stdout, 'stop vidium-live.socket vidium-live.service\n');
+});
+
 test('static build shares the hashed queue module and invalidates its importers', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vidium-assets-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -45,14 +57,15 @@ test('static build shares the hashed queue module and invalidates its importers'
   }
 });
 
-async function checkRestart(t, failures, workerReady = true, inactive = '') {
+async function checkRestart(t, failures, workerReady = true, inactive = '', staticOnly = false) {
   const directory = await mkdtemp(join(tmpdir(), 'vidium-deploy-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const mocks = `
 systemctl() {
   case "$1" in
     show) echo new-invocation ;;
-    restart) echo "$2" >> "$APP_DIR/restarts" ;;
+    is-enabled) [[ "$3" == vidium-live.socket ]] ;;
+    start|restart) echo "$2" >> "$APP_DIR/restarts" ;;
     is-active)
       if grep -qx vidium-server "$APP_DIR/restarts"; then
         local phase=before
@@ -78,7 +91,7 @@ curl() {
   fi
 }
 `;
-  const result = spawnSync('bash', ['-s', '--', directory, 'test-revision'], {
+  const result = spawnSync('bash', ['-s', '--', directory, 'test-revision', String(staticOnly)], {
     input: mocks + remote,
     encoding: 'utf8',
     env: {
@@ -99,13 +112,28 @@ test('deploy suppresses transient HTTP errors and records a healthy revision', a
   assert.equal(result.stderr, '');
   assert.equal(
     await readFile(join(result.directory, 'restarts'), 'utf8'),
-    'vidium-worker\nvidium-server\n',
+    'vidium-worker\nvidium-server\nvidium-live.socket\n',
   );
   assert.equal(await readFile(join(result.directory, 'attempts'), 'utf8'), '3\n');
   assert.equal(
     await readFile(join(result.directory, '.deployed-revision'), 'utf8'),
     'test-revision\n',
   );
+});
+
+test('static-only deployment leaves live activation untouched', async (t) => {
+  const result = await checkRestart(t, 0, true, '', true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    await readFile(join(result.directory, 'restarts'), 'utf8'),
+    'vidium-worker\nvidium-server\n',
+  );
+});
+
+test('deploy requires the enabled live socket before recording the revision', async (t) => {
+  const result = await checkRestart(t, 0, true, 'after:vidium-live.socket');
+  assert.equal(result.status, 3);
+  await assert.rejects(readFile(join(result.directory, '.deployed-revision')), { code: 'ENOENT' });
 });
 
 test('deploy does not start the new server or record a revision before worker recovery', async (t) => {

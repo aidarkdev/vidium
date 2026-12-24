@@ -201,6 +201,8 @@ server {
     }
 
     # Protected media — only via X-Accel-Redirect from Node
+    include /etc/nginx/snippets/vidium-live.conf;
+
     location /protected_media/ {
         internal;
         alias ${APP_DIR}/media/;
@@ -228,6 +230,27 @@ find "${DATA_DIR}" -type d -exec chmod 0700 {} +
 find "${DATA_DIR}" -type f -exec chmod 0600 {} +
 find "${MEDIA_DIR}" -type d -exec chmod 2750 {} +
 find "${MEDIA_DIR}" -type f -exec chmod 0640 {} +
+
+echo "=== Creating systemd units ==="
+cat > /etc/systemd/system/vidium-server.service << EOF
+[Unit]
+Description=vidium - server
+After=network.target
+
+[Service]
+Type=simple
+User=${APP_USER}
+Group=${APP_GROUP}
+WorkingDirectory=${APP_DIR}
+ExecStart=${NODE_BIN} --env-file=${APP_DIR}/.env src/server.ts
+UMask=0077
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+bash "${APP_DIR}/scripts/setup/install-live.sh"
 
 echo "=== Installing nginx config ==="
 STAMP="$(date -u +%Y%m%dT%H%M%SZ).$$"
@@ -291,26 +314,6 @@ if systemctl is-active --quiet nginx; then
 else
   systemctl restart nginx
 fi
-
-echo "=== Creating systemd units ==="
-cat > /etc/systemd/system/vidium-server.service << EOF
-[Unit]
-Description=vidium - server
-After=network.target
-
-[Service]
-Type=simple
-User=${APP_USER}
-Group=${APP_GROUP}
-WorkingDirectory=${APP_DIR}
-ExecStart=${NODE_BIN} --env-file=${APP_DIR}/.env src/server.ts
-UMask=0077
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
 
 cat > /etc/systemd/system/vidium-worker.service << EOF
 [Unit]
@@ -416,4 +419,5 @@ echo "  4. Start services:"
 echo "     systemctl enable --now vidium-server"
 echo "     systemctl enable --now vidium-worker"
 echo "     systemctl enable --now vidium-proxy-check.timer"
+echo "  5. Isolated live staging only: systemctl enable --now vidium-live.socket"
 echo ""

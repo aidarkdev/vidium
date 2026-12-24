@@ -195,6 +195,112 @@ scripts/deploy.sh root@<VPS_IP>
 
 The script builds static assets before changing the VPS, rsyncs server code and the prepared assets, restarts `vidium-server` and `vidium-worker`, verifies both units and the local HTTP endpoint, then writes the deployed commit to `/opt/vidium/.deployed-revision`. The source rsync deletes stale files only inside the allowlisted deploy set; excluded persistent files and directories such as `.env`, `data/`, and `media/` are not deleted.
 
+## Shared live stream
+
+Stage 11 is for isolated staging. Keep public traffic off the stand until
+stage 12. The socket controls playback; disabling it does **not** hide the
+page or stop catalog checks for enabled channels. Leave all channels off
+on other hosts. Never run the manual worker alongside the service.
+
+### Fresh host
+
+Follow [first deploy](#first-deploy). Setup installs the live units, HTTP
+server drop-in and internal nginx snippet. Only enable the **socket**
+on the stand. For a real source the existing `YTDLP_PROXY` must point to
+a local SOCKS5 listener (`socks5h://127.0.0.1:PORT`). Check the
+[pinned binaries and TLS](live/02-source.md#как-повторить). Keep `.env`
+and the cookie seed `vidium:vidium 0600`. The live jar `live.txt` and its
+fingerprints live beside the queue jars in `data/ytdlp-cookies/` (`0700`,
+files `0600`). Preserve all jars, fingerprints and both DB lock files.
+Stop the socket and service **as well as** the queue worker before resetting
+jars or changing runtime binaries. Rotate the seed atomically and leave it
+available for both workers. Never send cookies, proxy URLs or session IDs
+to logs.
+
+### Existing HTTPS host
+
+1. Reserve a maintenance window. Confirm `www-data` belongs to `vidium`,
+   the pinned dependencies are installed and the existing proxy is suitable.
+   Block incoming traffic. Save the active site and symlink, snippets, units
+   and drop-ins, enablement state, `.deployed-revision`, root-owned source,
+   scripts, package manifest and matching `deploy/` outside the rsync tree.
+   If installed, stop `vidium-live.socket vidium-live.service` together.
+   Stop the proxy timer/check, server and worker; allow 30 min for downloads.
+   Back up `.env`, seed, jars, media and stopped SQLite data including WAL
+   securely. Check `PRAGMA quick_check` is `ok`.
+2. Run `scripts/deploy.sh root@HOST` locally from the clean checked
+   `origin/master`. On the host, as root:
+
+   ```bash
+   cd /opt/vidium
+   bash scripts/setup/install-live.sh
+   ```
+
+   This installs only the live units, `vidium-server.service.d/live.conf`
+   and `/etc/nginx/snippets/vidium-live.conf`. It reloads systemd and checks
+   the units. It leaves the site, Certbot files, `.env`, DB and media in place.
+   Skip this step on ordinary updates. For a later unit/snippet change,
+   stop both live units again before running the helper.
+3. Insert this line **once** inside the serving `server {}` block alongside
+   `/protected_media/`. Leave Certbot's redirect block and TLS directives
+   intact. Review the diff. Never use `--force-nginx` for migration.
+
+   ```nginx
+   include /etc/nginx/snippets/vidium-live.conf;
+   ```
+
+   Run `nginx -t && systemctl reload nginx`. On error restore the saved site
+   and snippet before retrying. Restart `vidium-server` for its drop-in,
+   start `vidium-proxy-check.timer`, then on the isolated stand:
+
+   ```bash
+   systemctl enable --now vidium-live.socket
+   ```
+
+### Updates and diagnostics
+
+Full deploy stops the installed socket and service before source rsync.
+After worker recovery, server restart and HTTP smoke, it starts and checks
+the socket only if enabled, then records the revision. An interrupted sync
+can leave activation stopped: keep traffic paused and repeat the full
+checked deploy or roll back. Viewers must select again. Static-only deploys
+leave the live process and listener alone; use only for browser changes.
+
+```bash
+systemd-analyze verify vidium-server.service vidium-live.socket vidium-live.service
+nginx -t
+systemctl is-active vidium-server vidium-worker vidium-live.socket
+systemctl show vidium-live.service -p MainPID -p ActiveState -p Result
+stat -c '%U:%G %a %n' /run/vidium-live /run/vidium-live/control
+journalctl -u vidium-live.service -u vidium-live.socket -n 30 --no-pager
+curl -sS -o /dev/null -w '%{http_code}\n' https://HOST/protected_live/1
+curl -sS -o /dev/null -w '%{http_code}\n' 'https://HOST/live/stream?generation=1'
+```
+
+Expect 404 and 401. After reboot or deploy, expect three active units and
+`MainPID=0` until a valid switch. Never probe the control socket by connecting.
+Check [socket permissions](server-runtime.md#installed-live-transport-stage-11).
+On the stand enable one channel in `/admin`, select it in `/live`, check
+`video/mp4`, `no-store`, no proxy temp writes and `control.data` mode `0660`.
+After Stop allow 60 seconds plus cleanup. For 503 check the socket and
+server drop-in; for 502 check the lease, data socket and nginx group access.
+Check the feed and ordinary media with live stopped.
+
+### Rollback to the preceding host configuration
+
+Block traffic, run `systemctl stop vidium-live.socket vidium-live.service`
+and `systemctl disable vidium-live.socket`. Check the service cgroup is
+empty, including detached FFmpeg and yt-dlp. Stop server, worker, proxy
+timer and check. Restore the saved site, snippets, units and drop-ins;
+remove only newly introduced `vidium-live.{socket,service}`,
+`vidium-server.service.d/live.conf` and `snippets/vidium-live.conf` if
+absent before. Run `systemctl daemon-reload` and `nginx -t && systemctl reload nginx`.
+Restore the saved source, scripts, manifest, hashed assets and revision as
+one set. Keep the expanded DB and jars ([stage 03](live/03-settings.md#результат)).
+Verify `PRAGMA quick_check`, start worker, server and timer, check HTTPS,
+login, feed and media. Restore previous enablement. An exact DB restore
+requires the stopped snapshot without newer WAL/SHM and loses later writes.
+
 ## Queue priority upgrade (stage 8.1)
 
 Fresh installs create the current `jobs` table. On an existing host, schedule a
