@@ -23,6 +23,7 @@ export function bakeLivePage(lang: string) {
     'interrupted',
     'unavailable',
     'switchFailed',
+    'retryChannel',
     'limited',
     'empty',
     'failed',

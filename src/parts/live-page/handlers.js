@@ -33,12 +33,29 @@ function channelChanges(previous, rows) {
   return updates.length ? { patchChannelStatusUpdates: updates } : {};
 }
 
-async function request(url, signal, options) {
-  const response = await fetch(url, { ...options, signal });
-  if (!response.ok) throw new Error('Live request failed', { cause: response.status });
-  const data = await response.json();
-  if (!data.ok) throw new Error('Invalid live response');
-  return data;
+// Safari 16 lacks AbortSignal.any(). Keep each deadline local to one request.
+async function withTimeout(parent, ms, run) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (parent.aborted) abort();
+  else parent.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, ms);
+  try {
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    parent.removeEventListener('abort', abort);
+  }
+}
+
+function request(url, parent, options) {
+  return withTimeout(parent, 10000, async (signal) => {
+    const response = await fetch(url, { ...options, signal });
+    if (!response.ok) throw new Error('Live request failed', { cause: response.status });
+    const data = await response.json();
+    if (!data.ok) throw new Error('Invalid live response');
+    return data;
+  });
 }
 
 function post(body) {
@@ -52,7 +69,7 @@ function post(body) {
 async function refresh(part) {
   const controller = new AbortController();
   part.private.controller = controller;
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+  const { signal } = controller;
   const [list, heartbeat] = await Promise.allSettled([
     request('/api/live/channels', signal),
     request('/api/live/heartbeat', signal, post({ page: true, playing: false })),
@@ -77,8 +94,7 @@ async function poll(part) {
   const controller = new AbortController();
   local.poll = controller;
   try {
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-    const source = await request('/api/live/status', signal);
+    const source = await request('/api/live/status', controller.signal);
     if (controller.signal.aborted || source.generation < local.generation) return;
     local.generation = source.generation;
     const { joining, watching: previous } = part.state;
@@ -100,14 +116,18 @@ async function select(part, channelId) {
   local.selection = controller;
   part.set({ switching: true, joining: false, switchError: null });
   try {
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-    const { generation } = await request('/api/live/switch', signal, post({ channelId }));
+    const { generation } = await request(
+      '/api/live/switch',
+      controller.signal,
+      post({ channelId }),
+    );
     if (controller.signal.aborted) return;
     local.generation = generation;
     part.set({ watching: true, blocked: false, playbackError: null });
   } catch (error) {
     if (controller.signal.aborted) return;
-    part.set('switchError', error.cause === 429 ? 'limited' : 'switchFailed');
+    const message = error.cause === 409 ? 'retryChannel' : 'switchFailed';
+    part.set('switchError', error.cause === 429 ? 'limited' : message);
   }
   local.selection = null;
   part.set('switching', false);
@@ -181,7 +201,9 @@ function failPlayback(part) {
 
 async function probe(part, url, signal) {
   try {
-    const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+    const res = await withTimeout(signal, 5000, (requestSignal) =>
+      fetch(url, { signal: requestSignal }),
+    );
     if (signal.aborted) return;
     if (res.ok) return part.set('mediaUrl', url);
     if (res.status === 401 || res.status === 403) return failPlayback(part);
@@ -340,11 +362,10 @@ export default {
       const controller = new AbortController();
       part.private.pulse = controller;
       const beat = async () => {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
         try {
           await request(
             '/api/live/heartbeat',
-            signal,
+            controller.signal,
             post({ page: false, playing: true, generation }),
           );
         } catch {
