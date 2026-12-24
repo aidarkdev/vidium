@@ -40,7 +40,7 @@ interface Selection {
   accepted: number;
   video?: string;
   retries: number;
-  deadline: number;
+  retryAfter?: number;
   stallAt?: number;
   controller: AbortController;
   buffer: LiveBuffer;
@@ -58,23 +58,15 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
   let selected: Selection | undefined;
   let running: Promise<void> | undefined;
   let stopping = false;
-  let timeout: unknown;
   let complete: (status: 'idle' | 'error') => void;
   const done = new Promise<'idle' | 'error'>((resolve) => {
     complete = resolve;
   });
 
   function cancel() {
-    clearTimeout(timeout);
     selected?.buffer.close();
     selected?.controller.abort();
     selected = undefined;
-  }
-
-  function armDeadline(item: Selection) {
-    timeout = setTimeout(() => {
-      if (selected === item) stop('error');
-    }, item.deadline - Date.now());
   }
 
   function stop(status: 'idle' | 'error' | 'ended' = 'idle') {
@@ -103,31 +95,31 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
 
   function current(item: Selection) {
     if (selected !== item) return false;
-    if (!active(item)) stop();
-    else if (Date.now() >= item.deadline) stop('error');
-    else return true;
+    if (active(item)) return true;
+    stop();
     return false;
   }
 
-  function retry(item: Selection, reason: string) {
+  function retry(item: Selection, reason: string, retryAfter?: number) {
     if (!current(item)) return;
     console.warn(`live generation ${item.generation}: ${reason}`);
     if (item.retries >= 4) return stop('error');
     const now = Date.now();
+    // Bound a single upstream-requested pause independently of previous attempts.
+    if (retryAfter && retryAfter >= now + 60_000) return stop('error');
     const row = reconnect.get(now + 5000, item.generation);
     if (!row) return stop();
     cancel();
     selected = {
       ...item,
       retries: item.retries + 1,
-      deadline: Math.min(item.deadline, now + 60_000),
+      retryAfter,
       generation: row.generation as number,
       stallAt: undefined,
       controller: new AbortController(),
       buffer: new LiveBuffer(),
       output: new LiveHlsOutput(),
     };
-    armDeadline(selected);
   }
 
   const timer = setInterval(() => {
@@ -152,11 +144,16 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
       try {
         if (!current(item)) return;
         if (item.retries) {
-          await timers.setTimeout(3000 * 2 ** (item.retries - 1), undefined, {
+          const delay = Math.max(
+            3000 * 2 ** (item.retries - 1),
+            (item.retryAfter ?? 0) - Date.now(),
+          );
+          await timers.setTimeout(delay, undefined, {
             signal: controller.signal,
           });
           if (!current(item)) continue;
         }
+        item.stallAt = Date.now() + 22_000;
         const source = await resolve(item.url, item.limit, controller.signal, item.video);
         if (!current(item)) continue;
         if (!source) {
@@ -164,7 +161,8 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
           return;
         }
         item.video = source.id;
-        item.stallAt = Date.now() + 40_000;
+        item.stallAt = Date.now() + 20_000;
+        let startedPlayback = false;
         let ready = false;
         let stableSince = 0;
         let lastDelivery = 0;
@@ -178,7 +176,9 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
           if (completed !== sequence) {
             sequence = completed;
             const now = Date.now();
-            item.stallAt = now + 20_000;
+            // Before the first usable keyframe, unjoinable fragments cannot keep startup alive.
+            startedPlayback ||= canJoin;
+            if (startedPlayback) item.stallAt = now + 20_000;
             // Count a batch once. A gap over two normal fragment intervals breaks continuity.
             if (!ready || now - lastDelivery > 10_000) {
               stableSince = now;
@@ -190,10 +190,6 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
           }
           if (ready === canJoin) return;
           ready = canJoin;
-          if (ready) {
-            clearTimeout(timeout);
-            item.deadline = Infinity;
-          }
           const status = ready ? 'live' : 'starting';
           const result = publish.run(
             status,
@@ -216,7 +212,8 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
           : message === 'url_expired'
             ? 'url_expired'
             : 'interrupted';
-        retry(item, reason);
+        const until = error instanceof Error && 'until' in error ? error.until : undefined;
+        retry(item, reason, typeof until === 'number' ? until : undefined);
       }
     }
   }
@@ -239,7 +236,6 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
         accepted,
         video,
         retries: 0,
-        deadline: accepted + 60_000,
         url: row.url as string,
         limit: row.max_height as number,
         controller: new AbortController(),
@@ -253,7 +249,6 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
     } else {
       cancel();
       selected = next;
-      armDeadline(next);
       running ??= run().catch(() => {
         stop('error');
       });

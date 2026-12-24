@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Agent, get } from 'node:https';
+import { setTimeout as wait } from 'node:timers/promises';
 
 export function select(formats, limit, split = false) {
   const inputs = formats.filter(
@@ -97,7 +98,56 @@ export function expired(url) {
   return !!match && Number(match[1]) * 1000 <= Date.now();
 }
 
-export async function startHlsGateway(formats, proxy, fail, ca, log) {
+// A partial body never reaches FFmpeg. Retry only this GET, within one shared budget.
+async function download(url, options, signal) {
+  const deadline = Date.now() + 20_000;
+  for (const delay of [0, 250, 750]) {
+    if (deadline - Date.now() <= delay) break;
+    if (delay) await wait(delay, undefined, { signal });
+    signal.throwIfAborted();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const timeout = AbortSignal.timeout(Math.min(12_000, remaining));
+    try {
+      const request = get(url, { ...options, signal: AbortSignal.any([signal, timeout]) });
+      const [response] = await once(request, 'response');
+      request.on('error', () => response.destroy());
+      const status = response.statusCode;
+      if (status !== 200 && status !== 206) {
+        response.destroy();
+        const after = response.headers['retry-after'];
+        if ((status === 429 || status === 503) && after) {
+          const until = /^\d+$/.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after);
+          if (until > Date.now()) throw Object.assign(new Error('source_refused'), { until });
+        }
+        if ([500, 502, 503, 504].includes(status)) continue;
+        if (status === 410 || (status === 403 && expired(url.href))) throw new Error('url_expired');
+        if (status === 403 || status === 429) throw new Error('source_refused');
+        throw new Error('source_failed');
+      }
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response) {
+        size += chunk.length;
+        if (size > 6 * 1024 ** 2) throw new Error('source_failed');
+        chunks.push(chunk);
+      }
+      return { status, data: Buffer.concat(chunks) };
+    } catch (error) {
+      if (
+        timeout.aborted ||
+        ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'ERR_STREAM_PREMATURE_CLOSE'].includes(
+          error.code,
+        )
+      )
+        continue;
+      throw error;
+    }
+  }
+  throw new Error('source_failed');
+}
+
+export async function startHlsGateway(formats, proxy, fail, { ca, log, signal } = {}) {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(proxy)) throw new Error('invalid_proxy');
   const agent = new Agent({
     proxyEnv: { HTTPS_PROXY: proxy },
@@ -117,45 +167,31 @@ export async function startHlsGateway(formats, proxy, fail, ca, log) {
     ),
   }));
   const abort = new AbortController();
+  const stopped = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
   const server = createServer(async (req, res) => {
     const input = inputs.find((item) => req.url.startsWith(`${item.path}/`));
     const list = input && req.url === `${input.path}/live.m3u8`;
     const url = list ? input.url : (input?.segments.get(req.url) ?? input?.previous?.get(req.url));
-    if (!url || req.method !== 'GET' || abort.signal.aborted) return res.writeHead(404).end();
-    let reason = 'source_failed';
+    if (!url || req.method !== 'GET' || stopped.aborted) return res.writeHead(404).end();
     try {
-      const request = get(url, {
-        agent,
-        headers: { ...input.headers, Range: 'bytes=0-' },
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(20000)]),
-      });
-      const [response] = await once(request, 'response');
-      request.on('error', () => response.destroy());
-      const status = response.statusCode;
-      if (status === 403 || status === 429) reason = 'source_refused';
-      if (status === 410 || (status === 403 && expired(url.href))) reason = 'url_expired';
-      if (status !== 200 && status !== 206) throw new Error();
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of response) {
-        size += chunk.length;
-        if (size > 6 * 1024 ** 2) throw new Error();
-        chunks.push(chunk);
-      }
-      const data = Buffer.concat(chunks);
+      const headers = { ...input.headers, Range: 'bytes=0-' };
+      const { status, data } = await download(url, { agent, headers }, stopped);
       if (!list && (data[0] !== 0x47 || data[188] !== 0x47)) throw new Error();
       const body = list ? rewrite(data.toString().replaceAll('\r\n', '\n'), input) : data;
-      log?.(list ? 'playlist' : 'segment', status, size);
+      log?.(list ? 'playlist' : 'segment', status, data.length);
       res.writeHead(200, {
         'Content-Type': list ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
         'Content-Length': Buffer.byteLength(body),
       });
       res.end(body);
     } catch (error) {
-      if (!abort.signal.aborted) {
+      if (!stopped.aborted) {
         abort.abort();
-        if (/CERT|SELF_SIGNED|ISSUER/.test(error.code)) reason = 'tls_failed';
-        fail(new Error(reason));
+        if (['source_refused', 'url_expired'].includes(error.message)) fail(error);
+        else
+          fail(
+            new Error(/CERT|SELF_SIGNED|ISSUER/.test(error.code) ? 'tls_failed' : 'source_failed'),
+          );
       }
       res.destroy();
     }

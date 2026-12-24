@@ -465,13 +465,21 @@ when absent. Each retry fetches fresh metadata for that ID through the live
 yt-dlp executor. Only matching `post_live` or `was_live` metadata confirms
 `ended`. The same transaction marks the channel offline unless discovery has
 already found another broadcast. EOF, a refused URL, a proxy failure or a
-stalled FFmpeg starts recovery. The watchdog allows 40 seconds for the first
-complete fragment and 20 seconds between fragments.
+stalled FFmpeg starts recovery. The one-second watchdog allows 22 seconds for
+live metadata on each attempt, then 20 seconds for a usable keyframe and
+20 seconds between complete fragments thereafter.
+
+Before restarting FFmpeg the input gateway retries the same playlist or segment
+GET up to twice after 250 and 750 ms for temporary transport errors and HTTP
+500/502/503/504. Each attempt has at most 12 seconds; all attempts and delays
+share 20 seconds, subject to the worker watchdog. Only complete bodies reach
+FFmpeg. A future `Retry-After` on 429/503 defers worker recovery instead;
+if the requested pause is at least 60 seconds the worker stops with `error`.
 
 `reconnecting` increments the generation and preserves playback activity.
 The old buffer closes and the worker waits for cleanup before retrying after
-3, 6, 12 and 24 seconds. Startup and each uninterrupted recovery window have
-a 60-second deadline including metadata and process startup. The retry count
+3, 6, 12 and 24 seconds. Startup and recovery have no aggregate deadline.
+Playback heartbeats keep the worker active beyond one minute. The retry count
 resets after at least four deliveries of complete fragments spanning 15 seconds
 with a usable keyframe and no gap over 10 seconds. A batch counts once.
 Exhaustion leaves `error`; a new selection can start the service again.

@@ -26,8 +26,11 @@ export async function remuxSource(
   try {
     signal.throwIfAborted();
     const failure = new AbortController();
-    gateway = await startHlsGateway(source.formats, proxy.url, (error: Error) =>
-      failure.abort(error),
+    gateway = await startHlsGateway(
+      source.formats,
+      proxy.url,
+      (error: Error) => failure.abort(error),
+      { signal },
     );
     const child = startProcess('ffmpeg', ffmpegArgs(gateway.urls), {
       // The gateway owns proxying. Keep credentials and ambient HTTP proxies out of FFmpeg.
@@ -44,7 +47,12 @@ export async function remuxSource(
       }
     });
     const result = await child.completed.catch((error) => {
-      if (proxy.tunnelFailed) throw new Error('proxy_connection_failed');
+      if (
+        proxy.tunnelFailed &&
+        failure.signal.reason instanceof Error &&
+        failure.signal.reason.message === 'source_failed'
+      )
+        throw new Error('proxy_connection_failed');
       throw failure.signal.reason ?? error;
     });
     if (result.code !== 0) throw new Error('remux_failed');
