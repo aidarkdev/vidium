@@ -48,7 +48,15 @@ test('live catalog is pinned for members and bakes only enabled channels with fr
     const page = h.parseBaked(html)['live-page'];
     assert.equal(page.labels.title, label);
     assert.deepEqual(page.channels, [
-      { id, name: 'NEWS', status: 'unknown', current: 1, title: null, checkedAt: null },
+      {
+        id,
+        name: 'NEWS',
+        status: 'unknown',
+        current: 1,
+        title: null,
+        checkedAt: null,
+        pending: true,
+      },
     ]);
     assert.doesNotMatch(html, /user:secret/);
     assert.doesNotMatch(JSON.stringify(page), /youtube\.com/);
@@ -76,7 +84,15 @@ test('only explicit authenticated activity extends independent shared timestamps
   await h.readHtml(await h.request(`/channel/${id}`, { cookie }));
   const channels = async () => (await readJson(await h.request(list, { cookie }), 200)).channels;
   assert.deepEqual(await channels(), [
-    { id, name: 'NEWS', status: 'unknown', checkedAt: null, title: null, current: 0 },
+    {
+      id,
+      name: 'NEWS',
+      status: 'unknown',
+      checkedAt: null,
+      title: null,
+      current: 0,
+      pending: true,
+    },
   ]);
   const state = () => db.prepare('SELECT * FROM live_state').get();
   assert.equal(state().page_active_at, null);
@@ -99,10 +115,47 @@ test('only explicit authenticated activity extends independent shared timestamps
   const result = await channels();
   assert.ok(result[0].checkedAt);
   assert.deepEqual(result, [
-    { id, name: 'NEWS', status: 'live', title: 'News', checkedAt: result[0].checkedAt, current: 0 },
+    {
+      id,
+      name: 'NEWS',
+      status: 'live',
+      title: 'News',
+      checkedAt: result[0].checkedAt,
+      current: 0,
+      pending: false,
+    },
   ]);
   assert.equal(startLiveCheck(assert.fail), undefined);
   assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, 0);
+});
+
+test('opening live with expired results triggers one shared check on the first visible heartbeat', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { id } = enable('news');
+  const cookie = h.sessionCookie(h.seedUser()).header;
+  db.prepare(`INSERT INTO channel_live_status(channel_id,status,checked_at,check_started_at)
+              VALUES (?,'live',?,?)`).run(id, now - 59999, now - 61000);
+  assert.equal(liveChannels()[0].pending, false);
+  now++;
+  const page = h.parseBaked(await h.readHtml(await h.request('/live', { cookie })))['live-page'];
+  assert.equal(page.channels[0].pending, true);
+  assert.equal(startLiveCheck(assert.fail), undefined);
+  await readJson(
+    await h.sameOrigin('/api/live/heartbeat', {
+      cookie,
+      method: 'POST',
+      json: { page: true, playing: false },
+    }),
+    200,
+  );
+  const task = startLiveCheck(async () => null);
+  assert.equal(liveChannels()[0].status, 'checking');
+  assert.equal(liveChannels()[0].pending, true);
+  assert.equal(startLiveCheck(assert.fail), undefined);
+  await task;
+  assert.equal(liveChannels()[0].pending, false);
+  assert.equal(liveChannels()[0].status, 'offline');
 });
 
 test('long sweeps use oldest result first and expire page activity at exactly 60s', async (t) => {

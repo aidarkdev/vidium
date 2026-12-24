@@ -37,6 +37,7 @@ const strings: Record<Lang, Record<string, string>> = {
     'live.live': 'Available live',
     'live.current': 'Now broadcasting',
     'live.checked': 'Last checked',
+    'live.checking': 'Checking availability…',
     'cinema.title': 'Cinema',
     'cinema.create': 'Add video',
     'cinema.create_hint':
@@ -263,6 +264,7 @@ const strings: Record<Lang, Record<string, string>> = {
     'live.live': 'Доступен эфир',
     'live.current': 'Сейчас в эфире',
     'live.checked': 'Последняя проверка',
+    'live.checking': 'Проверяем наличие эфира…',
     'cinema.title': 'Кинозал',
     'cinema.create': 'Добавить видео',
     'cinema.create_hint':

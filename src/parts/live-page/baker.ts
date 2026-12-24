@@ -33,6 +33,7 @@ export function bakeLivePage(lang: string) {
     'live',
     'current',
     'checked',
+    'checking',
   ];
   return {
     id: 'live-page',

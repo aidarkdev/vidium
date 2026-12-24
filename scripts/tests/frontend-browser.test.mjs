@@ -68,7 +68,7 @@ async function mountAdmin(page, state = adminState()) {
 }
 
 function liveLabels(lang) {
-  const keys = `title choose play stop volume fullscreen exit unknown offline
+  const keys = `title choose play stop volume fullscreen exit unknown checking offline
     error live current checked failed empty blocked stopped starting playing waiting
     reconnecting ended interrupted unavailable limited switchFailed retryChannel mode noHls hlsFailed`;
   return Object.fromEntries(keys.split(/\s+/).map((key) => [key, translate(lang, `live.${key}`)]));
@@ -138,7 +138,7 @@ for (const lang of ['en', 'ru']) {
       assert.ok(await page.evaluate(() => window.first.isConnected));
       assert.equal(await page.locator('.live-page li i').count(), 0);
       assert.ok((await page.locator('.live-page li small').textContent()).includes(labels.checked));
-      assert.deepEqual(await page.evaluate(() => window.calls[1]), [
+      assert.deepEqual(await page.evaluate(() => window.calls[0]), [
         '/api/live/heartbeat',
         'POST',
         '{"page":true,"playing":false}',
@@ -182,6 +182,72 @@ for (const lang of ['en', 'ru']) {
     },
   );
 }
+
+browserTest(
+  'live starts discovery on entry and polls pending results without extra heartbeats',
+  async (page) => {
+    const id = 'live-page';
+    const labels = liveLabels('ru');
+    const channels = [{ id: 2, name: 'Канал', status: 'live', checkedAt: 100000, pending: true }];
+    await page.clock.install();
+    await page.evaluate((channels) => {
+      window.rows = channels;
+      window.calls = [];
+      window.fetch = async (url, options) => {
+        window.calls.push([url, options.body]);
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            channels: structuredClone(window.rows),
+            status: 'idle',
+            generation: 0,
+          }),
+        };
+      };
+    }, channels);
+    await mountRealPart(page, { id, partName: id, state: { channels, labels } });
+    const row = page.locator('.live-page li');
+    await row.getByText(labels.checking).waitFor();
+    assert.ok(await row.locator('button').isDisabled());
+    assert.equal(await row.locator('small').count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.calls[0]), [
+      '/api/live/heartbeat',
+      '{"page":true,"playing":false}',
+    ]);
+    await page.evaluate(() => {
+      window.rows[0].status = 'checking';
+    });
+    await page.clock.runFor(3100);
+    assert.ok(await row.locator('button').isDisabled());
+    await page.evaluate(() => {
+      Object.assign(window.rows[0], { status: 'live', pending: false, checkedAt: Date.now() });
+    });
+    await page.clock.runFor(3000);
+    assert.ok(await row.locator('button').isEnabled());
+    assert.equal(await row.locator('.live-status').textContent(), labels.live);
+    await page.clock.runFor(7000);
+    const requests = await page.evaluate(() => window.calls.map(([url]) => url));
+    assert.equal(requests.filter((url) => url.endsWith('/channels')).length, 3);
+    assert.equal(requests.filter((url) => url.endsWith('/heartbeat')).length, 1);
+    assert.ok(!requests.includes('/api/live/switch'));
+    await page.evaluate(() => {
+      window.visibility = (hidden) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      window.visibility(true);
+      window.rows[0].pending = true;
+      window.visibility(false);
+    });
+    await row.getByText(labels.checking).waitFor();
+    assert.ok(await row.locator('button').isDisabled());
+    await page.evaluate(() => window.visibility(true));
+    const count = await page.evaluate(() => window.calls.length);
+    await page.clock.runFor(16000);
+    assert.equal(await page.evaluate(() => window.calls.length), count);
+  },
+);
 
 browserTest('live channel keeps its last result during a check', async (page) => {
   const id = 'live-page';

@@ -54,7 +54,14 @@ const list = db.prepare(`
 export function liveChannels() {
   // Two bounded metadata calls plus cleanup. A dead worker may never restart.
   const now = Date.now();
-  return list.all(now - 300_000, now, MANUAL_CHANNEL_ID);
+  return list.all(now - 300_000, now, MANUAL_CHANNEL_ID).map((row) => ({
+    ...row,
+    // Use the server clock and the same freshness boundary as canSwitch.
+    pending:
+      row.status === 'checking' ||
+      row.status === 'unknown' ||
+      (row.checkedAt !== null && Number(row.checkedAt) <= now - 60_000),
+  }));
 }
 
 const settings = db.prepare(`

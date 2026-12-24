@@ -294,6 +294,15 @@ Unix milliseconds). `current` is 1 only for the shared channel when `live_state`
 is live and `worker_fresh_until` is in the future, otherwise 0. Discovery
 status alone does not imply a shared broadcast. Reading the list never refreshes activity.
 
+The initial page and each list response include a boolean `pending` per
+channel. The server marks unknown results, checks in progress and results
+at least 60 seconds old. On visible entry or return the page sends its
+heartbeat immediately, before requesting the list. Pending rows show a
+check in progress and disable switching until confirmed. While any result
+is pending the visible page rereads the list every three seconds without
+additional heartbeats. The regular 15-second refresh resumes on its own
+once the results are fresh. Hiding the tab cancels both schedules.
+
 The catalog consumer alternates ordinary jobs with single channel checks while
 page activity is less than 60 seconds old. Discovery creates no queue rows.
 With a free yt-dlp permit it selects unchecked channels first, then the oldest
