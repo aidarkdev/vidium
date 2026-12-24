@@ -37,9 +37,37 @@
   gap: 1rem;
 }
 
-.live-controls input {
-  vertical-align: middle;
-  width: 7rem;
+@media (min-width: 48rem) {
+  .live-player:fullscreen {
+    grid-template-columns: auto auto;
+    grid-template-rows: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .live-player:fullscreen video,
+  .live-player:fullscreen small {
+    grid-column: 1 / -1;
+  }
+
+  .live-player:fullscreen .live-controls {
+    flex-wrap: nowrap;
+  }
+
+  .live-player:fullscreen .live-mode,
+  .live-player:fullscreen .btn {
+    white-space: nowrap;
+  }
+
+  .live-player:fullscreen legend {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
+@media (min-width: 64rem) {
+  .live-player:fullscreen {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  }
 }
 
 .live-mode {
@@ -57,7 +85,8 @@
   gap: 0.4rem;
 }
 
-.live-mode small[hidden] {
+.live-player small[hidden],
+.live-status[aria-busy='false']:empty {
   display: none;
 }
 

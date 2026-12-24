@@ -5,7 +5,6 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { createHttpHarness } from './http-test-helpers.mjs';
 import { t as translate } from '../../src/pages/lang.ts';
 import {
   createFrontendBrowserHarness,
@@ -15,17 +14,18 @@ import {
   preparePage,
 } from './frontend-browser-test-helpers.mjs';
 import {
-  UID_ONE,
-  UID_TWO,
   adminState,
   adminWorkerState,
   card,
-  feedPageState,
   feedPagerState,
+  feedPageState,
   mediaQueueState,
   navState,
   playerState,
+  UID_ONE,
+  UID_TWO,
 } from './frontend-browser-test-states.mjs';
+import { createHttpHarness } from './http-test-helpers.mjs';
 
 let harness;
 
@@ -68,8 +68,8 @@ async function mountAdmin(page, state = adminState()) {
 }
 
 function liveLabels(lang) {
-  const keys = `title choose play stop volume fullscreen exit unknown checking offline
-    error live current checked failed empty blocked stopped starting playing waiting
+  const keys = `title choose play stop fullscreen exit unknown
+    error current checked failed empty blocked stopped starting playing waiting
     reconnecting ended interrupted unavailable limited switchFailed retryChannel mode noHls hlsFailed`;
   return Object.fromEntries(keys.split(/\s+/).map((key) => [key, translate(lang, `live.${key}`)]));
 }
@@ -116,10 +116,13 @@ for (const lang of ['en', 'ru']) {
       await mount();
       await page.clock.fastForward(30000);
       assert.equal(await calls(), 0);
-      assert.deepEqual(
-        await page.locator('.live-status').allTextContents(),
-        channels.map((c) => labels[c.status === 'checking' ? 'unknown' : c.status]),
-      );
+      assert.deepEqual(await page.locator('.live-status').allTextContents(), [
+        labels.unknown,
+        '',
+        '',
+        labels.error,
+        '',
+      ]);
       assert.equal(await page.locator('.live-page b').count(), 0);
       assert.equal(await page.locator('li button').textContent(), labels.play);
       assert.ok(await page.locator('[data-action="toggle"]').isDisabled());
@@ -208,9 +211,11 @@ browserTest(
     }, channels);
     await mountRealPart(page, { id, partName: id, state: { channels, labels } });
     const row = page.locator('.live-page li');
-    await row.getByText(labels.checking).waitFor();
-    assert.ok(await row.locator('button').isDisabled());
-    assert.equal(await row.locator('small').count(), 0);
+    const spinner = row.locator('[aria-busy="true"]');
+    assert.equal(await spinner.textContent(), '');
+    assert.equal(await row.locator('button').count(), 0);
+    const checked = await row.locator('small').textContent();
+    assert.ok(checked.includes(labels.checked));
     assert.deepEqual(await page.evaluate(() => window.calls[0]), [
       '/api/live/heartbeat',
       '{"page":true,"playing":false}',
@@ -219,13 +224,14 @@ browserTest(
       window.rows[0].status = 'checking';
     });
     await page.clock.runFor(3100);
-    assert.ok(await row.locator('button').isDisabled());
+    assert.equal(await row.locator('button').count(), 0);
+    assert.equal(await row.locator('small').textContent(), checked);
     await page.evaluate(() => {
       Object.assign(window.rows[0], { status: 'live', pending: false, checkedAt: Date.now() });
     });
     await page.clock.runFor(3000);
     assert.ok(await row.locator('button').isEnabled());
-    assert.equal(await row.locator('.live-status').textContent(), labels.live);
+    assert.equal(await row.locator('.live-status').textContent(), '');
     await page.clock.runFor(7000);
     const requests = await page.evaluate(() => window.calls.map(([url]) => url));
     assert.equal(requests.filter((url) => url.endsWith('/channels')).length, 3);
@@ -240,8 +246,8 @@ browserTest(
       window.rows[0].pending = true;
       window.visibility(false);
     });
-    await row.getByText(labels.checking).waitFor();
-    assert.ok(await row.locator('button').isDisabled());
+    await spinner.waitFor({ state: 'attached' });
+    assert.equal(await row.locator('button').count(), 0);
     await page.evaluate(() => window.visibility(true));
     const count = await page.evaluate(() => window.calls.length);
     await page.clock.runFor(16000);
@@ -261,21 +267,21 @@ browserTest('live channel keeps its last result during a check', async (page) =>
   }, channels);
   await mountRealPart(page, { id, partName: id, state: { channels, labels } });
   const row = page.locator('.live-page li');
-  const text = await row.textContent();
+  const checked = await row.locator('small').textContent();
   await page.evaluate(() => {
-    window.label = document.querySelector('.live-status');
     Object.assign(window.rows[0], { status: 'checking', title: null });
   });
   await page.clock.fastForward(15000);
-  await row.locator('[aria-busy="true"]').waitFor();
-  assert.equal(await row.textContent(), text);
-  assert.ok(await page.evaluate(() => window.label.isConnected));
-  assert.ok(await row.locator('button').isDisabled());
+  await row.locator('[aria-busy="true"]').waitFor({ state: 'attached' });
+  assert.equal(await row.locator('small').textContent(), checked);
+  assert.ok((await row.textContent()).includes('Новости'));
+  assert.equal(await row.locator('button').count(), 0);
   await page.evaluate(() => {
     Object.assign(window.rows[0], { status: 'offline', checkedAt: 200000 });
   });
   await page.clock.fastForward(15000);
-  await row.getByText(labels.offline).waitFor();
+  await row.locator('[aria-busy="false"]').waitFor({ state: 'attached' });
+  assert.equal(await row.locator('.live-status').textContent(), '');
   assert.equal(await row.locator('.live-status').getAttribute('aria-busy'), 'false');
   assert.equal(await row.locator('button').count(), 0);
 });
@@ -424,7 +430,7 @@ browserTest('live pause stops heartbeats and Play waits for a fresh generation',
 
 browserTest('live player separates local intent, worker state and media events', async (page) => {
   const id = 'live-page';
-  const labels = liveLabels('en');
+  const labels = liveLabels('ru');
   const channels = [2, 3, 4].map((id) => ({ id, name: `Channel ${id}`, status: 'live' }));
   await page.clock.install();
   await page.evaluate((channels) => {
@@ -503,10 +509,25 @@ browserTest('live player separates local intent, worker state and media events',
   });
   assert.equal(await quality(), '240p');
   assert.equal(await indicator(), labels.waiting);
-  await page.locator('[data-action="volume"]').fill('0.3');
-  assert.equal(await page.evaluate(() => window.video.volume), 0.3);
+  assert.equal(await page.locator('[data-action="volume"]').count(), 0);
+  await page.addStyleTag({
+    content: await readFile(new URL('../../src/static/css/style.css', import.meta.url), 'utf8'),
+  });
   await page.getByText(labels.fullscreen).click();
   await page.waitForFunction(() => document.fullscreenElement?.className === 'live-player');
+  for (const width of [768, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    const centers = await page
+      .locator('.live-controls button, .live-mode label')
+      .evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const { y, height } = node.getBoundingClientRect();
+          return y + height / 2;
+        }),
+      );
+    assert.equal(centers.length, 4);
+    assert.ok(Math.max(...centers) - Math.min(...centers) < 1);
+  }
   await page.getByText(labels.exit).click();
   await page.waitForFunction(() => !document.fullscreenElement);
   await page.evaluate(() => {
