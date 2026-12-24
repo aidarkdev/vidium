@@ -1,4 +1,17 @@
-function channelChanges(previous, channels) {
+function channelChanges(previous, rows) {
+  const byId = new Map(previous.map((channel) => [channel.id, channel]));
+  const channels = rows.map((row) => {
+    if (row.status !== 'checking') return row;
+    const old = byId.get(row.id);
+    if (!old || old.status === 'checking') return row;
+    return {
+      ...row,
+      status: old.status,
+      title: old.title,
+      checkedAt: old.checkedAt,
+      checking: true,
+    };
+  });
   if (previous.length !== channels.length) return { channels };
   const updates = [];
   for (const [index, channel] of channels.entries()) {
@@ -11,6 +24,8 @@ function channelChanges(previous, channels) {
       old.current !== channel.current
     ) {
       updates.push({ index, channel });
+    } else if (old.checking !== channel.checking) {
+      updates.push({ index, channel, checkingOnly: true });
     }
   }
   return updates.length ? { patchChannelStatusUpdates: updates } : {};
@@ -64,8 +79,8 @@ async function poll(part) {
     const source = await request('/api/live/status', signal);
     if (controller.signal.aborted || source.generation < local.generation) return;
     local.generation = source.generation;
-    // Only an already active broadcast may autoplay on first visit.
-    const watching = !!source.channelId && (part.state.joining || part.state.watching !== false);
+    const { joining, watching: previous } = part.state;
+    const watching = joining || previous ? !!source.channelId : previous;
     part.set({ source, watching, joining: false, statusFailed: false });
   } catch {
     if (!controller.signal.aborted) part.set({ joining: false, statusFailed: true });
@@ -132,7 +147,7 @@ function renderStatus(part) {
   if (switching || part.state.joining) key = 'starting';
   else if (statusFailed || key === 'error') key = 'unavailable';
   else if (key === 'idle') key = 'choose';
-  else if (source.channelId && !watching) key = blocked ? 'blocked' : 'stopped';
+  else if (source.channelId && !watching) key = blocked || watching == null ? 'blocked' : 'stopped';
   else if (key === 'live') key = mediaStatus || 'starting';
   part.refs.indicator.textContent = labels[key];
 }
@@ -313,8 +328,15 @@ export default {
     },
     patchChannelStatusUpdates(part, updates) {
       for (const { index, channel } of updates) part.state.channels[index] = channel;
-      for (const { index, channel } of updates) {
-        part.refs.list.children[index].outerHTML = part.templates.channelHtml(channel, part.state);
+      for (const { index, channel, checkingOnly } of updates) {
+        const row = part.refs.list.children[index];
+        if (checkingOnly) {
+          row.querySelector('.live-status').setAttribute('aria-busy', String(!!channel.checking));
+          const button = row.querySelector('button');
+          if (button) button.disabled = !!channel.checking;
+        } else {
+          row.outerHTML = part.templates.channelHtml(channel, part.state);
+        }
       }
     },
     failed(part, failed) {

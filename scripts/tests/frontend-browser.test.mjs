@@ -68,7 +68,7 @@ async function mountAdmin(page, state = adminState()) {
 }
 
 function liveLabels(lang) {
-  const keys = `title choose play stop switch volume fullscreen exit unknown checking offline
+  const keys = `title choose play stop volume fullscreen exit unknown offline
     error live current checked failed empty blocked stopped starting playing waiting
     reconnecting ended interrupted unavailable limited switchFailed`;
   return Object.fromEntries(keys.split(/\s+/).map((key) => [key, translate(lang, `live.${key}`)]));
@@ -118,11 +118,11 @@ for (const lang of ['en', 'ru']) {
       assert.equal(await calls(), 0);
       assert.deepEqual(
         await page.locator('.live-status').allTextContents(),
-        channels.map((c) => labels[c.status]),
+        channels.map((c) => labels[c.status === 'checking' ? 'unknown' : c.status]),
       );
       assert.equal(await page.locator('.live-page b').count(), 0);
-      assert.equal(await page.getByRole('button', { name: labels.switch }).count(), 1);
-      assert.ok(await page.getByRole('button', { name: labels.play }).isDisabled());
+      assert.equal(await page.locator('li button').textContent(), labels.play);
+      assert.ok(await page.locator('[data-action="toggle"]').isDisabled());
       await page.evaluate(() => {
         window.player = document.querySelector('.live-player');
         window.first = document.querySelector('.live-page li');
@@ -183,6 +183,37 @@ for (const lang of ['en', 'ru']) {
   );
 }
 
+browserTest('live channel keeps its last result during a check', async (page) => {
+  const id = 'live-page';
+  const labels = liveLabels('ru');
+  const channels = [{ id: 2, name: 'Канал', status: 'live', title: 'Новости', checkedAt: 100000 }];
+  await page.clock.install();
+  await page.evaluate((channels) => {
+    window.rows = channels;
+    window.fetch = async () =>
+      Response.json({ ok: true, channels: window.rows, status: 'idle', generation: 0 });
+  }, channels);
+  await mountRealPart(page, { id, partName: id, state: { channels, labels } });
+  const row = page.locator('.live-page li');
+  const text = await row.textContent();
+  await page.evaluate(() => {
+    window.label = document.querySelector('.live-status');
+    Object.assign(window.rows[0], { status: 'checking', title: null });
+  });
+  await page.clock.fastForward(15000);
+  await row.locator('[aria-busy="true"]').waitFor();
+  assert.equal(await row.textContent(), text);
+  assert.ok(await page.evaluate(() => window.label.isConnected));
+  assert.ok(await row.locator('button').isDisabled());
+  await page.evaluate(() => {
+    Object.assign(window.rows[0], { status: 'offline', checkedAt: 200000 });
+  });
+  await page.clock.fastForward(15000);
+  await row.getByText(labels.offline).waitFor();
+  assert.equal(await row.locator('.live-status').getAttribute('aria-busy'), 'false');
+  assert.equal(await row.locator('button').count(), 0);
+});
+
 browserTest(
   'live Stop during a switch ignores the late reply and keeps status updates',
   async (page) => {
@@ -204,7 +235,7 @@ browserTest(
     }, channels);
     await mountRealPart(page, { id, partName: id, state: { channels, labels } });
     await page.getByText(labels.choose).waitFor();
-    await page.getByText(labels.switch).click();
+    await page.locator('li button').click();
     await page.getByText(labels.stop, { exact: true }).click();
     await page.evaluate(() => {
       window.source = { generation: 1, status: 'live', channelId: 2 };
@@ -261,6 +292,10 @@ browserTest('live pause stops heartbeats and Play waits for a fresh generation',
   }, channels);
   await mountRealPart(page, { id, partName: id, state: { channels, labels } });
   assert.ok(await page.locator('[data-action="fullscreen"]').isHidden());
+  await page.clock.runFor(15000);
+  assert.deepEqual(await page.evaluate(() => window.streams), []);
+  assert.equal(await page.evaluate(() => window.beats.some((beat) => beat.playing)), false);
+  await page.getByRole('button', { name: labels.play }).click();
   await page.locator('video').dispatchEvent('pause');
   await page.clock.runFor(60000);
   assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.stopped);
@@ -341,6 +376,8 @@ browserTest('live player separates local intent, worker state and media events',
   const toggle = () => page.locator('[data-action="toggle"]').click();
   const beats = () => page.evaluate(() => window.beats.filter((beat) => beat.playing));
   const tick = () => page.clock.fastForward(3000);
+  assert.equal(await page.evaluate(() => !!window.video), false);
+  await toggle();
   assert.equal(await indicator(), labels.blocked);
   await page.clock.fastForward(15000);
   assert.deepEqual(await beats(), []);

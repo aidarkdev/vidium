@@ -1,13 +1,15 @@
 import { escape as htmlEscape } from '../../engine/core.js';
 
 export function channelHtml(channel, { labels, lang, source }) {
-  const { name, title, status, checkedAt } = channel;
+  const { name, title, checkedAt } = channel;
+  const checking = channel.checking || channel.status === 'checking';
+  const status = channel.status === 'checking' ? 'unknown' : channel.status;
   const current = source ? source.channelId === channel.id : channel.current;
   const checked = checkedAt == null ? '' : new Date(checkedAt).toLocaleString(lang);
   return `<li>
     <strong>${htmlEscape(name)}</strong>
-    <span class="live-status">${htmlEscape(labels[current ? 'current' : status])}</span>
-    ${status === 'live' && !current ? `<button class="btn" type="button" data-action="switch" data-id="${htmlEscape(String(channel.id))}">${htmlEscape(labels.switch)}</button>` : ''}
+    <span class="live-status" aria-busy="${checking}">${htmlEscape(labels[current ? 'current' : status])}</span>
+    ${status === 'live' && !current ? `<button class="btn" type="button" data-action="switch" data-id="${htmlEscape(String(channel.id))}" ${checking ? 'disabled' : ''}>${htmlEscape(labels.play)}</button>` : ''}
     ${title ? `<div>${htmlEscape(title)}</div>` : ''}
     ${checked ? `<small>${htmlEscape(labels.checked)}: ${htmlEscape(checked)}</small>` : ''}
   </li>`;
