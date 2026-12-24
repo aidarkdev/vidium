@@ -136,9 +136,20 @@ if [ "${healthy}" != "true" ]; then
 fi
 
 check_services
-if [ "${3:-false}" != true ] && systemctl is-enabled --quiet vidium-live.socket; then
-  systemctl start vidium-live.socket
-  systemctl is-active --quiet vidium-live.socket
+if [ "${3:-false}" != true ]; then
+  rc=0
+  state="$(systemctl is-enabled vidium-live.socket)" || rc=$?
+  case "${rc}:${state}" in
+    0:enabled|0:enabled-runtime)
+      systemctl start vidium-live.socket
+      systemctl is-active --quiet vidium-live.socket
+      ;;
+    1:disabled|4:not-found) ;;
+    *)
+      echo "ERROR: cannot determine vidium-live.socket enablement (${state}, exit ${rc})." >&2
+      exit 1
+      ;;
+  esac
 fi
 printf '%s\n' "${REVISION}" > "${APP_DIR}/.deployed-revision"
 chown root:vidium "${APP_DIR}/.deployed-revision"
