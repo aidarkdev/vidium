@@ -52,7 +52,16 @@ test('a stalled HLS socket releases its segment within the session deadline', {
   const closed = once(res, 'close');
   h.sessions.destroySession(viewer.sid);
   await closed;
-  assert.equal(res.writableFinished, false);
+  // Node versions disagree on writableFinished after destroy(). Drain only
+  // after the server closes and check the actual truncated HTTP response.
+  const chunks = [];
+  for await (const chunk of socket) chunks.push(chunk);
+  const received = Buffer.concat(chunks);
+  const end = received.indexOf('\r\n\r\n');
+  assert.ok(end > 0);
+  assert.match(received.toString('ascii', 0, end), /Content-Length: 3145728/i);
+  const bodyBytes = received.length - end - 4;
+  assert.ok(bodyBytes > 0 && bodyBytes < 3 * 1024 * 1024);
 });
 
 test('logout closes the stream within 15s even when SQLite blocks the session timer', async (t) => {
