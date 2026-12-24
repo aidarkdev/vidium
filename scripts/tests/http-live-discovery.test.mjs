@@ -212,7 +212,48 @@ test('disabling invalidates in-flight work even after re-enable; restart clears 
   assert.equal(liveChannels()[0].status, 'offline');
 });
 
-test('catalog yt-dlp checks streams, confirms newest live metadata and backs off on proxy failure', async (t) => {
+test('discovery finishes a sweep while a download holds the only queue permit', async () => {
+  const { downloadVideo, setYtdlpLimit } = await import('../../src/infrastructure/ytdlp.ts');
+  const { pollLiveChannels } = await import('../../src/catalog/live-discovery.ts');
+  const release = join(h.temporaryDirectory, 'release');
+  await writeFile(
+    join(h.temporaryDirectory, 'bin', 'yt-dlp'),
+    `#!${process.execPath}
+    const fs = require('node:fs');
+    if (process.argv.includes('--flat-playlist')) {
+      console.log('{"entries":[]}');
+    } else {
+      const end = Date.now() + 5000;
+      const timer = setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < end) return;
+        clearInterval(timer);
+        console.log(42);
+      }, 10);
+    }`,
+  );
+  enable('first');
+  enable('second');
+  recordLiveActivity(true, false);
+  setYtdlpLimit(1);
+  let finished = false;
+  const download = downloadVideo('active00001', h.temporaryDirectory).finally(() => {
+    finished = true;
+  });
+  try {
+    await pollLiveChannels(() => false);
+    assert.deepEqual(
+      liveChannels().map((row) => row.status),
+      ['offline', 'offline'],
+    );
+    assert.equal(finished, false);
+  } finally {
+    await writeFile(release, '');
+    setYtdlpLimit(2);
+    assert.equal(await download, 42);
+  }
+});
+
+test('discovery checks streams, confirms newest live metadata and backs off on proxy failure', async (t) => {
   const seed = join(h.temporaryDirectory, 'bin', 'yt-dlp');
   await writeFile(
     seed,

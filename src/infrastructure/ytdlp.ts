@@ -37,7 +37,7 @@ const source = process.env.YTDLP_COOKIES ?? '';
 const registry = createRegistry(config.DB_PATH, source, !!config.YTDLP_PROXY);
 export const setYtdlpLimit = registry.setLimit;
 export const canStartYtdlp = registry.canStart;
-export const hasYtdlpCapacity = registry.hasCapacity;
+export const canCheckLive = registry.canDiscover;
 export const drainYtdlp = registry.drain;
 
 function baseArgs(cookies?: string): string[] {
@@ -302,11 +302,11 @@ async function inspectVideos(cookies: string | undefined, urls: string[], signal
   return details;
 }
 
-/** One catalog permit bounds the whole check, including confirmation of live candidates. */
+/** Hold the discovery slot through confirmation of live candidates. */
 export async function fetchLiveStream(channelUrl: string, current: () => boolean) {
   const channel = parseChannelUrl(channelUrl);
   if (!channel) throw new Error('invalid channel');
-  const details = await registry.execute('catalog', (cookies) =>
+  const details = await registry.execute('discovery', (cookies) =>
     inspectStreams(cookies, channel.name, current),
   );
   const newest = newestStream(details);

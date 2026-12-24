@@ -22,8 +22,6 @@ import {
   crawlChannel,
   fetchChapters,
   fetchMeta,
-  fetchLiveStream,
-  hasYtdlpCapacity,
   setYtdlpLimit,
   canStartYtdlp,
   drainYtdlp,
@@ -61,7 +59,7 @@ import type { JobGroup } from './queue/types.ts';
 import { readLimits } from './queue/limits.ts';
 import { acquireWorkerLock } from './queue/worker-lock.ts';
 import { pollRss, type RssReaderDependencies } from './catalog/rss-reader.ts';
-import { recoverLiveChecks, startLiveCheck } from './catalog/live-discovery.ts';
+import { pollLiveChannels, recoverLiveChecks } from './catalog/live-discovery.ts';
 import { pollShorts, type ShortsCleanerDependencies } from './catalog/shorts-cleaner.ts';
 
 export interface WorkerRuntimeDependencies
@@ -76,6 +74,7 @@ export interface WorkerRuntimeDependencies
   drainYtdlp(): void;
   resetStale(): void;
   recoverLiveChecks(): void;
+  pollLiveChannels: typeof pollLiveChannels;
   cancelPendingShorts(): void;
   checkDisk(
     onDeleted: (file: DeletedFile) => void,
@@ -118,7 +117,7 @@ const productionDependencies: WorkerRuntimeDependencies = {
   fail,
   resetStale,
   recoverLiveChecks,
-  startLiveCheck: () => (hasYtdlpCapacity() ? startLiveCheck(fetchLiveStream) : undefined),
+  pollLiveChannels,
   downloadVideo,
   downloadAudio,
   remuxAudio,
@@ -177,11 +176,23 @@ export function createWorkerRuntime(
   }));
   const dispatch = createDispatcher(dependencies, (index) => downloads[index]);
   const consumers = createConsumers(dependencies, () => stopping, dispatch);
-  const { startJobDrains, isDownloadActive } = consumers;
+  const { isDownloadActive } = consumers;
+  let activeDiscovery: Promise<void> | undefined;
   let activeDisk: Promise<void> | undefined;
   let activePoll: Promise<void> | undefined;
   let activeShortsPoll: Promise<void> | undefined;
   const intervalIds: unknown[] = [];
+
+  function startJobDrains() {
+    consumers.startJobDrains();
+    if (stopping || activeDiscovery) return;
+    activeDiscovery = dependencies
+      .pollLiveChannels(() => stopping)
+      .catch(dependencies.fatal)
+      .finally(() => {
+        activeDiscovery = undefined;
+      });
+  }
 
   function startRssPoll(): Promise<void> | undefined {
     if (stopping) return undefined;
@@ -257,6 +268,7 @@ export function createWorkerRuntime(
 
     stopPromise = Promise.allSettled([
       ...consumers.activeJobs(),
+      activeDiscovery,
       activePoll,
       activeShortsPoll,
       activeDisk,

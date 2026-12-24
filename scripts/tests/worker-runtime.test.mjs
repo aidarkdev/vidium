@@ -99,7 +99,7 @@ function createFakeDependencies(overrides = {}) {
     readLimits: () => ({ media_slots: 1, thumbnail_slots: 1, ytdlp_limit: 2 }),
     canStartYtdlp: () => true,
     recoverLiveChecks() {},
-    startLiveCheck() {},
+    async pollLiveChannels() {},
     setYtdlpLimit() {},
     drainYtdlp() {},
     mediaDir: temporaryDirectory,
@@ -230,6 +230,39 @@ function createFakeDependencies(overrides = {}) {
 
   return { dependencies, queue, intervals, calls };
 }
+
+test('repeated ticks keep one live poll while catalog and media jobs finish', async () => {
+  const gate = deferred();
+  let polls = 0;
+  let stopping;
+  const fake = createFakeDependencies({
+    async downloadVideo(id, dir) {
+      fs.writeFileSync(join(dir, `${id}.mp4`), 'video');
+      return 1;
+    },
+    pollLiveChannels(stop) {
+      stopping = stop;
+      polls++;
+      return gate.promise;
+    },
+  });
+  fake.queue.push(
+    job(1, 'crawl_channel', { channelId: 1, url: 'https://youtube.com/@news' }),
+    job(2, 'download_video', { youtubeId: 'duringlive1' }),
+  );
+  const runtime = createWorkerRuntime(fake.dependencies);
+  runtime.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 10; i++) fake.intervals[0].handler();
+  const beforeStop = stopping();
+  const done = runtime.stop('SIGTERM');
+  gate.resolve();
+  await done;
+  assert.deepEqual(fake.calls.complete.sort(), [1, 2]);
+  assert.equal(beforeStop, false);
+  assert.equal(stopping(), true);
+  assert.equal(polls, 1);
+});
 
 test('video success transitions downloading to ready, persists positive duration and chapters', async () => {
   const download = deferred();
