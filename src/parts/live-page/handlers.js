@@ -21,6 +21,7 @@ function channelChanges(previous, rows) {
     if (old.id !== channel.id || old.name !== channel.name) return { channels };
     if (
       old.status !== channel.status ||
+      old.pending !== channel.pending ||
       old.title !== channel.title ||
       old.checkedAt !== channel.checkedAt ||
       old.current !== channel.current
@@ -66,25 +67,30 @@ function post(body) {
   };
 }
 
-async function refresh(part) {
+async function refresh(part, heartbeat = true) {
+  clearTimeout(part.private.refreshTimer);
+  part.private.controller?.abort();
   const controller = new AbortController();
   part.private.controller = controller;
   const { signal } = controller;
-  const [list, heartbeat] = await Promise.allSettled([
+  const [activity, list] = await Promise.allSettled([
+    heartbeat && request('/api/live/heartbeat', signal, post({ page: true, playing: false })),
     request('/api/live/channels', signal),
-    request('/api/live/heartbeat', signal, post({ page: true, playing: false })),
   ]);
   if (controller.signal.aborted) return;
   const channels = list.value?.channels;
   if (!Array.isArray(channels)) return part.set('failed', true);
   part.set({
     ...channelChanges(part.state.channels, channels),
-    failed: heartbeat.status === 'rejected',
+    failed: activity.status === 'rejected',
   });
+  if (activity.status === 'fulfilled' && channels.some((channel) => channel.pending))
+    part.private.refreshTimer = setTimeout(() => refresh(part, false), 3000);
 }
 
 function stopCatalog(part) {
   clearInterval(part.private.timer);
+  clearTimeout(part.private.refreshTimer);
   part.private.controller?.abort();
 }
 
@@ -463,9 +469,10 @@ export default {
       for (const { index, channel, checkingOnly } of updates) {
         const row = part.refs.list.children[index];
         if (checkingOnly) {
-          row.querySelector('.live-status').setAttribute('aria-busy', String(!!channel.checking));
+          const busy = !!channel.pending || !!channel.checking;
+          row.querySelector('.live-status').setAttribute('aria-busy', String(busy));
           const button = row.querySelector('button');
-          if (button) button.disabled = !!channel.checking;
+          if (button) button.disabled = busy;
         } else {
           row.outerHTML = part.templates.channelHtml(channel, part.state);
         }
