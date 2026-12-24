@@ -22,13 +22,12 @@ function channelChanges(previous, rows) {
     if (
       old.status !== channel.status ||
       old.pending !== channel.pending ||
+      old.checking !== channel.checking ||
       old.title !== channel.title ||
       old.checkedAt !== channel.checkedAt ||
       old.current !== channel.current
     ) {
       updates.push({ index, channel });
-    } else if (old.checking !== channel.checking) {
-      updates.push({ index, channel, checkingOnly: true });
     }
   }
   return updates.length ? { patchChannelStatusUpdates: updates } : {};
@@ -293,9 +292,6 @@ export default {
     'click [data-action="switch"]'(part, event) {
       select(part, Number(event.target.dataset.id));
     },
-    'input [data-action="volume"]'(part, event) {
-      part.set('volume', event.target.valueAsNumber);
-    },
     'click [data-action="fullscreen"]'(part) {
       if (part.state.fullscreenAvailable) part.set('fullscreen', !document.fullscreenElement);
     },
@@ -316,9 +312,6 @@ export default {
       }
       part.set({ stream: null, playbackError: null });
       syncPlayer(part);
-    },
-    volume(part, value) {
-      part.refs.video.volume = value;
     },
     fullscreenAvailable(part, available) {
       if (!available) part.refs.fullscreen.remove();
@@ -466,16 +459,8 @@ export default {
     },
     patchChannelStatusUpdates(part, updates) {
       for (const { index, channel } of updates) part.state.channels[index] = channel;
-      for (const { index, channel, checkingOnly } of updates) {
-        const row = part.refs.list.children[index];
-        if (checkingOnly) {
-          const busy = !!channel.pending || !!channel.checking;
-          row.querySelector('.live-status').setAttribute('aria-busy', String(busy));
-          const button = row.querySelector('button');
-          if (button) button.disabled = busy;
-        } else {
-          row.outerHTML = part.templates.channelHtml(channel, part.state);
-        }
+      for (const { index, channel } of updates) {
+        part.refs.list.children[index].outerHTML = part.templates.channelHtml(channel, part.state);
       }
     },
     failed(part, failed) {

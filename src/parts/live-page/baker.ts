@@ -7,7 +7,6 @@ export function bakeLivePage(lang: string) {
     'choose',
     'play',
     'stop',
-    'volume',
     'mode',
     'noHls',
     'hlsFailed',
@@ -28,12 +27,9 @@ export function bakeLivePage(lang: string) {
     'empty',
     'failed',
     'unknown',
-    'offline',
     'error',
-    'live',
     'current',
     'checked',
-    'checking',
   ];
   return {
     id: 'live-page',
@@ -46,7 +42,6 @@ export function bakeLivePage(lang: string) {
       source: null,
       watching: null,
       playbackMode: 'mp4',
-      volume: 1,
     },
   };
 }
