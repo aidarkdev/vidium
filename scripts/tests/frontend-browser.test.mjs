@@ -70,7 +70,7 @@ async function mountAdmin(page, state = adminState()) {
 function liveLabels(lang) {
   const keys = `title choose play stop volume fullscreen exit unknown offline
     error live current checked failed empty blocked stopped starting playing waiting
-    reconnecting ended interrupted unavailable limited switchFailed mode noHls hlsFailed`;
+    reconnecting ended interrupted unavailable limited switchFailed retryChannel mode noHls hlsFailed`;
   return Object.fromEntries(keys.split(/\s+/).map((key) => [key, translate(lang, `live.${key}`)]));
 }
 
@@ -258,6 +258,40 @@ browserTest(
   },
 );
 
+browserTest(
+  'live status recovers after a timeout without AbortSignal static helpers',
+  async (page) => {
+    const id = 'live-page';
+    const labels = liveLabels('ru');
+    await page.clock.install();
+    await page.evaluate(() => {
+      AbortSignal.any = undefined;
+      AbortSignal.timeout = undefined;
+      window.fetch = async (url, { signal }) => {
+        if (url.endsWith('/status') && !window.firstStatus) {
+          window.firstStatus = signal;
+          return new Promise((_, reject) => {
+            signal.addEventListener('abort', () =>
+              reject(new DOMException('Timeout', 'AbortError')),
+            );
+          });
+        }
+        return {
+          ok: true,
+          json: async () => ({ ok: true, channels: [], status: 'idle', generation: 0 }),
+        };
+      };
+    });
+    await mountRealPart(page, { id, partName: id, state: { channels: [], labels } });
+    await page.clock.runFor(10500);
+    assert.ok(await page.evaluate(() => window.firstStatus.aborted));
+    assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.unavailable);
+    await page.clock.runFor(3000);
+    assert.equal(await page.locator('[data-ref="indicator"]').textContent(), labels.choose);
+    assert.ok(await page.locator('[data-ref="error"]').isHidden());
+  },
+);
+
 browserTest('live pause stops heartbeats and Play waits for a fresh generation', async (page) => {
   const id = 'live-page';
   const labels = liveLabels('en');
@@ -328,6 +362,8 @@ browserTest('live player separates local intent, worker state and media events',
   const channels = [2, 3, 4].map((id) => ({ id, name: `Channel ${id}`, status: 'live' }));
   await page.clock.install();
   await page.evaluate((channels) => {
+    AbortSignal.any = undefined;
+    AbortSignal.timeout = undefined;
     window.source = {
       ok: true,
       generation: 1,
@@ -353,6 +389,7 @@ browserTest('live player separates local intent, worker state and media events',
       if (url.endsWith('/switch')) {
         window.selections.push(JSON.parse(options.body));
         if (window.limited) return new Response(null, { status: 429 });
+        if (window.stale) return new Response(null, { status: 409 });
         Object.assign(window.source, { generation: 2, channelId: 3, status: 'starting' });
         return reply({ ok: true, generation: 2 });
       }
@@ -416,6 +453,14 @@ browserTest('live player separates local intent, worker state and media events',
   await page.evaluate(() => {
     window.defer = false;
   });
+  await page.evaluate(() => {
+    window.stale = true;
+  });
+  await page.locator('[data-id="3"]').click();
+  await page.getByText(labels.retryChannel).waitFor();
+  await page.evaluate(() => {
+    window.stale = false;
+  });
   await page.locator('[data-id="3"]').click();
   await page.evaluate(() => window.late());
   assert.equal(await indicator(), labels.starting);
@@ -466,6 +511,7 @@ browserTest('live player separates local intent, worker state and media events',
   assert.equal(await page.evaluate(() => window.video.stream), '/live/stream?generation=3');
   assert.deepEqual(await page.evaluate(() => window.selections), [
     { channelId: 3 },
+    { channelId: 3 },
     { channelId: 4 },
   ]);
   await page.evaluate(() => {
@@ -488,6 +534,8 @@ browserTest(
     await page.clock.install();
     await page.setViewportSize({ width: 350, height: 700 });
     await page.evaluate(() => {
+      AbortSignal.any = undefined;
+      AbortSignal.timeout = undefined;
       localStorage.setItem('vidium.live.playbackMode', 'hls');
       window.streams = [];
       window.pending = [];
