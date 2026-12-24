@@ -27,9 +27,11 @@ const mode = (path) => statSync(path).mode & 0o777;
 const viewers = Array.from({ length: 4 }, () => h.sessionCookie(h.seedUser()));
 const channels = ['first', 'second', 'third'].map((name) => h.seedChannel({ name }).id);
 const bin = `${dir}/bin`;
+const hls = process.argv.includes('--hls');
 let nginx;
 let started = false;
 try {
+  if (hls && process.argv.includes('--480p')) writeFileSync(`${dir}/480p`, '');
   writeFileSync(
     `${bin}/yt-dlp`,
     `#!/bin/sh
@@ -54,7 +56,7 @@ echo $$ >> "${dir}/children"
 size=640x360
 if [ -f "${dir}/480p" ]; then size=854x480; fi
 exec /usr/bin/ffmpeg -v error -re -f lavfi -i testsrc2=s=$size:r=25 -f lavfi -i sine=r=48000 \
-  -c:v libx264 -preset ultrafast -g 25 -c:a aac -video_track_timescale 90000 \
+  -c:v libx264 -preset ultrafast ${hls ? '-b:v 800k -g 125' : '-g 25'} -c:a aac -video_track_timescale 90000 \
   -movflags +delay_moov+frag_keyframe+default_base_moof+skip_trailer -f mp4 pipe:1
 `,
     { mode: 0o700 },
@@ -110,19 +112,7 @@ http {
       proxy_set_header Host $http_host;
       proxy_pass ${h.origin};
     }
-    location /protected_live/ {
-      internal;
-      proxy_pass http://unix:${socket}.data:;
-      proxy_http_version 1.1;
-      proxy_pass_request_headers off;
-      proxy_set_header Cookie $http_cookie;
-      proxy_hide_header Cache-Control;
-      proxy_cache off;
-      proxy_buffering off;
-      proxy_max_temp_file_size 0;
-      proxy_ignore_client_abort off;
-      max_ranges 0;
-    }
+    ${readFileSync('scripts/setup/vidium-live.conf', 'utf8').replace('/run/vidium-live/control.data', `${socket}.data`)}
   }
 }`,
   );
@@ -134,7 +124,7 @@ http {
       headers: { Origin: origin, Cookie: viewers[viewer]?.header ?? '' },
       method: body ? 'POST' : 'GET',
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(hls ? 60000 : 30000),
     });
   const select = (viewer, channelId) => call('/api/live/switch', viewer, { channelId });
   const stream = (gen, viewer) => call(`/live/stream?generation=${gen}`, viewer);
@@ -217,16 +207,92 @@ http {
     }
   }
   const first = await watch(1, 0);
+  const index = '/live/hls/index.m3u8?generation=1';
+  async function playlist() {
+    const res = await call(index, 1);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    if (res.status === 503) {
+      assert.equal(res.headers.get('retry-after'), '3');
+      return;
+    }
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/vnd.apple.mpegurl');
+    const text = await res.text();
+    assert.equal(Number(res.headers.get('content-length')), text.length);
+    const urls = [
+      ...text.matchAll(/(?:URI="|^)((?:init\.mp4|segment\.m4s)\?generation=1(?:&seq=\d+)?)/gm),
+    ].map((m) => `/live/hls/${m[1]}`);
+    assert.ok(urls.length >= 7);
+    return urls;
+  }
+  if (hls) {
+    assert.equal((await call('/protected_live/hls/1/index')).status, 404);
+    assert.equal(await playlist(), undefined);
+    let urls;
+    await waitFor(async () => (urls = await playlist()), 35);
+    const verify = async (url) => {
+      assert.equal((await call(url, -1)).status, 401);
+      const res = await call(url, 1);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type'), 'video/mp4');
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      const bytes = Buffer.from(await res.arrayBuffer());
+      assert.equal(bytes.length, Number(res.headers.get('content-length')));
+      assert.equal(bytes.toString('ascii', 4, 8), url.includes('init') ? 'ftyp' : 'moof');
+      return bytes;
+    };
+    const objects = await Promise.all(urls.map(verify));
+    const input = Buffer.concat(objects);
+    const packets = JSON.parse(
+      execFileSync(
+        '/usr/bin/ffprobe',
+        [
+          '-v',
+          'error',
+          '-show_entries',
+          'packet=stream_index,dts,duration,flags',
+          '-of',
+          'json',
+          'pipe:0',
+        ],
+        { input, encoding: 'utf8' },
+      ),
+    ).packets;
+    for (const index of [0, 1]) {
+      const track = packets.filter((packet) => packet.stream_index === index);
+      assert.ok(track.length);
+      if (!index) assert.ok(track[0].flags.includes('K'));
+      for (let i = 1; i < track.length; i++)
+        assert.equal(track[i].dts, track[i - 1].dts + track[i - 1].duration);
+    }
+    console.log(
+      `continuous video and audio, ${input.length} bytes in ${urls.length - 1} segments plus init`,
+    );
+    execFileSync(
+      '/usr/bin/ffmpeg',
+      ['-v', 'error', '-xerror', '-i', 'pipe:0', '-map', '0:v', '-map', '0:a', '-f', 'null', '-'],
+      { input },
+    );
+    await delay(5100);
+    assert.notEqual((await playlist())[1], urls[1]);
+    await verify(urls[1]);
+    assert.ok((await first.read()).value.length);
+    assert.equal(readFileSync(`${dir}/children`, 'utf8').trim().split('\n').length, 1);
+    console.log('simultaneous MP4 and HLS, previous playlist still readable');
+    h.db.prepare('UPDATE channel_live_status SET checked_at=?').run(Date.now());
+  }
   await (await watch(1, 1)).cancel();
   assert.deepEqual(await (await select(2, channels[1])).json(), { ok: true, generation: 2 });
   await closed(first);
   assert.equal((await stream(1)).status, 409);
+  assert.equal((await call(index)).status, 409);
   const second = await watch(2, 1);
   h.db
     .prepare("UPDATE sessions SET expires='2000-01-01T00:00:00Z' WHERE sid=?")
     .run(viewers[1].sid);
   const start = Date.now();
   await closed(second);
+  assert.equal((await call('/live/hls/init.mp4?generation=2', 1)).status, 401);
   console.log(`expired viewer disconnected in ${Date.now() - start} ms`);
   assert.ok(Date.now() - start <= 15000);
   assert.equal(pid(), owner);
@@ -237,6 +303,7 @@ http {
     .prepare("UPDATE live_state SET status='live', channel_id=?, worker_fresh_until=?")
     .run(channels[1], Date.now() + 5000);
   assert.equal((await stream(2)).status, 502);
+  assert.equal((await call('/live/hls/index.m3u8?generation=2')).status, 503);
   assert.equal(pid(), 0);
   const children = readFileSync(`${dir}/children`, 'utf8').trim().split('\n');
   assert.equal(children.length, 2);

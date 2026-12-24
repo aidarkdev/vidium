@@ -21,8 +21,35 @@ export function liveServers(worker: ReturnType<typeof createLiveWorker>) {
     }
   });
   const data = createServer((req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const session = getOptionalSession(req);
+      const hls = /^\/protected_live\/hls\/([1-9]\d*)\/(index|init|segment\/([1-9]\d*))$/.exec(
+        req.url ?? '',
+      );
+      if (
+        session &&
+        hls &&
+        req.method === 'GET' &&
+        Number.isSafeInteger(Number(hls[1])) &&
+        Number.isSafeInteger(Number(hls[3] ?? 0))
+      ) {
+        const resource = hls[3] ? 'segment' : hls[2];
+        const result = worker.hls(Number(hls[1]), resource, Number(hls[3] ?? 0));
+        if (!('boxes' in result) || !result.boxes) {
+          if (result.status === 503) res.setHeader('Retry-After', '3');
+          res.writeHead(result.status);
+          return res.end();
+        }
+        const timer = setTimeout(() => res.destroy(), 9000);
+        res.once('close', () => clearTimeout(timer));
+        res.writeHead(200, {
+          'Content-Type': resource === 'index' ? 'application/vnd.apple.mpegurl' : 'video/mp4',
+          'Content-Length': result.boxes.reduce((size, box) => size + box.length, 0),
+        });
+        for (const box of result.boxes) res.write(box);
+        return res.end();
+      }
       const match = /^\/protected_live\/([1-9]\d*)$/.exec(req.url ?? '');
       if (!session || !match || req.method !== 'GET') {
         res.writeHead(403, { 'Cache-Control': 'no-store' });

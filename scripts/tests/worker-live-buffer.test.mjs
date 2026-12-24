@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { LiveBuffer } from '../../src/infrastructure/live-buffer.ts';
+import { LiveHlsOutput } from '../../src/infrastructure/live-hls-output.ts';
 import { fragment, words } from './live-fragment.mjs';
 
 const mib = 1024 * 1024;
@@ -34,6 +35,79 @@ const stream = execFileSync('ffmpeg', [
   'pipe:1',
 ]);
 const init = stream.subarray(0, stream.indexOf('moof') - 4);
+
+test('HLS only publishes whole continuous keyframes and retains old URIs across bursts', () => {
+  const live = new LiveBuffer();
+  const hls = new LiveHlsOutput();
+  const read = (seq, now = 0) => hls.read(live.snapshot(), 17, seq ? 'segment' : 'index', seq, now);
+  assert.equal(read().status, 503);
+  live.push(init);
+  assert.deepEqual(Buffer.concat(hls.read(live.snapshot(), 17, 'init').boxes), init);
+  live.push(fragment(0, { duration: 5 }));
+  live.push(fragment(5, { duration: 5 }));
+  const third = fragment(10, { duration: 5 });
+  live.push(third.subarray(0, -1));
+  assert.equal(read().status, 503);
+  live.push(third.subarray(-1));
+  assert.equal(read().status, 503);
+  for (let i = 3; i < 6; i++) live.push(fragment(i * 5, { duration: 5 }));
+  const snapshot = live.snapshot();
+  snapshot.fragments.length = 0;
+  assert.equal(live.stats.fragments, 6);
+  const list = read().boxes[0].toString();
+  assert.match(
+    list,
+    /^#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI="init.mp4\?generation=17"/,
+  );
+  assert.equal(
+    list.match(/#EXTINF:5\.000000000,\nsegment.m4s\?generation=17&seq=[1-6]\n/g).length,
+    6,
+  );
+  assert.match(list, /PROGRAM-DATE-TIME:1969-12-31T23:59:30.000Z/);
+  assert.ok(!list.includes('ENDLIST'));
+  assert.equal(read(7).status, 404);
+  const old = read(1).boxes[1];
+  for (let i = 6; i < 13; i++) live.push(fragment(i * 5, { duration: 5 }));
+  assert.match(read().boxes[0].toString(), /MEDIA-SEQUENCE:8\n/);
+  assert.equal(read(1, 34999).boxes[1], old);
+  assert.equal(read(1, 35000).status, 410);
+  assert.deepEqual(Buffer.concat(read(8).boxes), fragment(35, { duration: 5 }));
+  assert.equal(live.stats.viewers, 0);
+  live.close();
+  assert.equal(read(8).status, 503);
+  const next = new LiveBuffer();
+  next.push(init);
+  assert.equal(new LiveHlsOutput().read(next.snapshot(), 18, 'segment', 8).status, 404);
+});
+
+test('HLS rejects gaps, non-key starts and oversized durations without affecting MP4', () => {
+  for (const [start, options] of [
+    [11, {}],
+    [10, { key: false }],
+    [10, { duration: 6 }],
+  ]) {
+    const live = new LiveBuffer();
+    live.push(init);
+    live.push(fragment(0, { duration: 5 }));
+    live.push(fragment(5, { duration: 5 }));
+    live.push(fragment(start, { duration: 5, ...options }));
+    assert.equal(new LiveHlsOutput().read(live.snapshot(), 1, 'index').status, 503);
+    assert.ok(live.canJoin);
+  }
+});
+
+test('HLS uses video ticks and refuses overcommit without dropping promised data', () => {
+  const live = new LiveBuffer();
+  live.push(init);
+  const hls = new LiveHlsOutput();
+  for (let i = 0; i < 6; i++)
+    live.push(fragment(i * 2.5625, { size: 1.25 * mib, duration: 2.5625 }));
+  assert.match(hls.read(live.snapshot(), 1, 'index').boxes[0].toString(), /EXTINF:2\.562500000,/);
+  live.push(fragment(15.375, { size: 1.25 * mib, duration: 2.5625 }));
+  assert.equal(hls.read(live.snapshot(), 1, 'index').status, 503);
+  assert.equal(hls.read(live.snapshot(), 1, 'segment', 1).status, 200);
+  assert.ok(live.canJoin && live.stats.bytes <= 8 * mib);
+});
 
 class Viewer extends EventEmitter {
   destroyed = false;

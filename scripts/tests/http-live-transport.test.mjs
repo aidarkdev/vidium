@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -22,6 +23,38 @@ const status = () => h.request('/api/live/status', { cookie });
 const stream = (value) => h.request(`/live/stream?generation=${value}`, { cookie });
 test.after(h.close);
 
+test('a stalled HLS socket releases its segment within the session deadline', {
+  timeout: 15000,
+}, async (t) => {
+  const socketPath = `${path}.data`;
+  const viewer = h.sessionCookie(user);
+  const { data } = liveServers({
+    hls(generation, resource, seq) {
+      assert.deepEqual([generation, resource, seq], [2, 'segment', 42]);
+      return { status: 200, boxes: [Buffer.alloc(3 * 1024 * 1024)] };
+    },
+  });
+  data.listen(socketPath);
+  await once(data, 'listening');
+  const socket = connect(socketPath);
+  t.after(() => {
+    socket.destroy();
+    data.closeAllConnections();
+    data.close();
+  });
+  const request = once(data, 'request');
+  socket.write(
+    `GET /protected_live/hls/2/segment/42 HTTP/1.1\r\nHost: localhost\r\nCookie: ${viewer.header}\r\n\r\n`,
+  );
+  const [, res] = await request;
+  assert.equal(res.statusCode, 200);
+  assert.ok(res.writableLength > 0 && res.writableLength < 4 * 1024 * 1024);
+  const closed = once(res, 'close');
+  h.sessions.destroySession(viewer.sid);
+  await closed;
+  assert.equal(res.writableFinished, false);
+});
+
 test('logout closes the stream within 15s even when SQLite blocks the session timer', async (t) => {
   const { data } = liveServers({
     join(generation, res) {
@@ -43,6 +76,14 @@ test('logout closes the stream within 15s even when SQLite blocks the session ti
       headers: { cookie },
     });
   assert.equal((await get(5)).status, 403);
+  for (const path of [
+    'hls/5/index?extra',
+    'hls/5/segment/0',
+    'hls/05/init',
+    'hls/5/segment/9007199254740992',
+  ])
+    assert.equal((await get(path, viewer.header)).status, 403);
+  assert.equal((await get('hls/5/index')).status, 403);
   assert.equal((await get(4, viewer.header)).status, 409);
   const response = await get(5, viewer.header);
   assert.equal(response.status, 200);
@@ -154,6 +195,32 @@ test('status, playback and redirect require session, current generation and work
     if (state !== 'live') await readJson(await stream(2), 409);
   }
   const response = await stream(2);
+  for (const [file, internal] of [
+    ['index.m3u8', 'index'],
+    ['init.mp4', 'init'],
+    ['segment.m4s', 'segment/42'],
+  ]) {
+    const base = `/live/hls/${file}?generation=`;
+    const suffix = internal.startsWith('segment') ? '&seq=42' : '';
+    const url = `${base}2${suffix}`;
+    await readJson(await h.request(url), 401);
+    await readJson(await h.request(`${base}1${suffix}`, { cookie }), 409);
+    for (const invalid of [
+      '02',
+      '%32',
+      '9007199254740992',
+      '2&generation=2',
+      '2&extra=1',
+      '2&seq=0',
+      '2&seq=9007199254740992',
+      '2&seq=42&seq=42',
+      suffix ? '2' : '2&seq=1',
+    ])
+      await readJson(await h.request(base + invalid, { cookie }), 400);
+    const redirect = await h.request(url, { cookie });
+    assert.equal(redirect.headers.get('X-Accel-Redirect'), `/protected_live/hls/2/${internal}`);
+    assert.equal(redirect.headers.get('Cache-Control'), 'no-store');
+  }
   assert.equal(response.headers.get('X-Accel-Redirect'), '/protected_live/2');
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
   assert.equal(await response.text(), '');

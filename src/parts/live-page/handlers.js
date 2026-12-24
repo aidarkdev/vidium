@@ -1,3 +1,5 @@
+const MODE_KEY = 'vidium.live.playbackMode';
+
 function channelChanges(previous, rows) {
   const byId = new Map(previous.map((channel) => [channel.id, channel]));
   const channels = rows.map((row) => {
@@ -102,7 +104,7 @@ async function select(part, channelId) {
     const { generation } = await request('/api/live/switch', signal, post({ channelId }));
     if (controller.signal.aborted) return;
     local.generation = generation;
-    part.set({ watching: true, blocked: false });
+    part.set({ watching: true, blocked: false, playbackError: null });
   } catch (error) {
     if (controller.signal.aborted) return;
     part.set('switchError', error.cause === 429 ? 'limited' : 'switchFailed');
@@ -121,6 +123,11 @@ function syncPlayer(part) {
   const { source, watching, switching, joining } = part.state;
   const active = watching && source?.generation >= part.private.generation;
   const stream = active && source.status === 'live' ? source.generation : null;
+  if (part.private.attemptGeneration !== stream || part.private.mode !== part.state.playbackMode) {
+    part.private.attemptGeneration = stream;
+    part.private.mode = part.state.playbackMode;
+    part.private.failures = 0;
+  }
   if (stream !== part.state.stream) {
     part.set({ height: 0, mediaStatus: stream ? 'starting' : null, stream });
   }
@@ -136,7 +143,11 @@ function syncPlayback(part) {
     watching &&
     source?.generation >= part.private.generation &&
     (source.status === 'starting' || source.status === 'reconnecting');
-  const playing = stream && (mediaStatus === 'playing' || mediaStatus === 'waiting');
+  const playing =
+    stream &&
+    (mediaStatus === 'playing' ||
+      mediaStatus === 'waiting' ||
+      (part.state.playbackMode === 'hls' && mediaStatus === 'starting'));
   part.set('heartbeat', waiting || playing ? source.generation : null);
   renderStatus(part);
 }
@@ -147,7 +158,8 @@ function renderStatus(part) {
   if (switching || part.state.joining) key = 'starting';
   else if (statusFailed || key === 'error') key = 'unavailable';
   else if (key === 'idle') key = 'choose';
-  else if (source.channelId && !watching) key = blocked || watching == null ? 'blocked' : 'stopped';
+  else if (source.channelId && !watching)
+    key = part.state.playbackError || (blocked || watching == null ? 'blocked' : 'stopped');
   else if (key === 'live') key = mediaStatus || 'starting';
   part.refs.indicator.textContent = labels[key];
 }
@@ -160,9 +172,37 @@ function renderProgram(part) {
   part.refs.quality.textContent = quality ? `${quality}p` : '';
 }
 
+function failPlayback(part) {
+  part.set({
+    watching: false,
+    playbackError: part.state.playbackMode === 'hls' ? 'hlsFailed' : 'unavailable',
+  });
+}
+
+async function probe(part, url, signal) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+    if (signal.aborted) return;
+    if (res.ok) return part.set('mediaUrl', url);
+    if (res.status === 401 || res.status === 403) return failPlayback(part);
+  } catch {
+    if (signal.aborted) return;
+  }
+  part.private.retry = setTimeout(() => probe(part, url, signal), 3000);
+}
+
 export default {
   onMount(part) {
     part.private.generation = 0;
+    const supported = !!part.refs.video.canPlayType('application/vnd.apple.mpegurl');
+    let mode = 'mp4';
+    try {
+      if (supported && localStorage.getItem(MODE_KEY) === 'hls') mode = 'hls';
+    } catch {
+      // Storage can be disabled in private browsing.
+    }
+    part.set({ hlsSupported: supported, playbackMode: mode });
+    part.private.mounted = true;
     part.set(
       'fullscreenAvailable',
       document.fullscreenEnabled === true &&
@@ -199,11 +239,22 @@ export default {
     this.state.stream(part, null);
   },
   events: {
+    'change [name="live-mode"]'(part, event) {
+      if (event.target.checked && !event.target.disabled)
+        part.set('playbackMode', event.target.value);
+    },
     'click [data-action="toggle"]'(part) {
       const joining = !part.state.watching && !part.state.switching && !part.state.joining;
       part.private.selection?.abort();
       part.private.selection = null;
-      part.set({ watching: false, joining, switching: false, blocked: false, switchError: null });
+      part.set({
+        watching: false,
+        joining,
+        switching: false,
+        blocked: false,
+        switchError: null,
+        playbackError: null,
+      });
       if (joining) {
         // A visibility refresh may already be in flight with an older generation.
         part.private.poll?.abort();
@@ -222,6 +273,22 @@ export default {
     },
   },
   state: {
+    hlsSupported(part, supported) {
+      part.refs.hls.disabled = !supported;
+      part.refs.noHls.hidden = supported;
+    },
+    playbackMode(part, mode) {
+      part.refs[mode].checked = true;
+      if (part.private.mounted) {
+        try {
+          localStorage.setItem(MODE_KEY, mode);
+        } catch {
+          // Keep the choice in this tab.
+        }
+      }
+      part.set({ stream: null, playbackError: null });
+      syncPlayer(part);
+    },
     volume(part, value) {
       part.refs.video.volume = value;
     },
@@ -289,15 +356,29 @@ export default {
     },
     stream(part, generation) {
       part.private.media?.abort();
+      clearTimeout(part.private.retry);
+      clearTimeout(part.private.deadline);
       const video = part.refs.video;
       if (video.hasAttribute('src')) {
         video.removeAttribute('src');
         video.load();
       }
       if (!generation) return;
+      part.set('mediaUrl', null);
       const controller = new AbortController();
       part.private.media = controller;
       const { signal } = controller;
+      if (part.state.playbackMode === 'hls') {
+        part.private.deadline = setTimeout(() => failPlayback(part), 45000);
+        return probe(part, `/live/hls/index.m3u8?generation=${generation}`, signal);
+      }
+      part.set('mediaUrl', `/live/stream?generation=${generation}`);
+    },
+    mediaUrl(part, url) {
+      if (!url) return;
+      const video = part.refs.video;
+      const { signal } = part.private.media;
+      const generation = part.state.stream;
       const listen = (name, handler) => video.addEventListener(name, handler, { signal });
       const measure = () => {
         if (video.videoHeight) part.set('height', video.videoHeight);
@@ -305,21 +386,41 @@ export default {
       listen('loadedmetadata', measure);
       listen('resize', measure);
       listen('loadstart', () => part.set('mediaStatus', 'starting'));
-      listen('playing', () => part.set('mediaStatus', 'playing'));
-      listen('waiting', () => part.set('mediaStatus', 'waiting'));
+      listen('playing', () => {
+        clearTimeout(part.private.deadline);
+        part.private.deadline = null;
+        part.set('mediaStatus', 'playing');
+      });
+      listen('waiting', () => {
+        if (part.state.playbackMode === 'hls' && !part.private.deadline)
+          part.private.deadline = setTimeout(() => failPlayback(part), 45000);
+        part.set('mediaStatus', 'waiting');
+      });
       listen('pause', () => {
         // End-of-stream can dispatch pause before ended. Let the worker confirm it.
         if (video.paused && !video.ended && !video.error) part.set('watching', false);
       });
-      const interrupted = () => part.set('mediaStatus', 'interrupted');
+      const interrupted = (event, error) => {
+        if (signal.aborted) return;
+        console.warn('Live playback', {
+          mode: part.state.playbackMode,
+          generation,
+          event: event.type,
+          code: video.error?.code,
+          readyState: video.readyState,
+          networkState: video.networkState,
+          exception: error?.name,
+        });
+        part.private.media.abort();
+        clearTimeout(part.private.deadline);
+        if (error?.name === 'NotAllowedError') return part.set({ blocked: true, watching: false });
+        if (++part.private.failures >= 3) return failPlayback(part);
+        part.set('mediaStatus', 'interrupted');
+      };
       listen('error', interrupted);
       listen('ended', interrupted);
-      video.src = `/live/stream?generation=${generation}`;
-      video.play().catch((error) => {
-        if (signal.aborted) return;
-        if (error.name === 'NotAllowedError') part.set({ blocked: true, watching: false });
-        else interrupted();
-      });
+      video.src = url;
+      video.play().catch((error) => interrupted({ type: 'play' }, error));
     },
     channels(part, channels) {
       part.refs.list.innerHTML = part.templates.channelsHtml(part.state);

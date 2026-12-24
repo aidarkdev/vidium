@@ -498,6 +498,44 @@ Never point nginx at the control socket. During a crash the internal proxy
 may return 502 until the five-second lease expires. Keep request cookies
 out of logs.
 
+### Native HLS (stage 13, staging only)
+
+The viewer selects MP4 (default) or native HLS locally. Only the mode is
+saved in `vidium.live.playbackMode`. There is no autoplay or automatic
+fallback. After Play and a fresh `live` status, HLS probes the playlist
+before assigning the same URL to the video. Readiness retries every three
+seconds with a 45-second startup deadline. Stop cancels the probe and
+playback heartbeat. Status remains SQLite-only. A browser may require
+another Play gesture; native Safari playback still needs device acceptance.
+
+Authenticated GETs use these exact query forms (positive safe integers):
+
+| URL | Internal suffix under `/protected_live/hls/` | Content-Type |
+| --- | --- | --- |
+| `/live/hls/index.m3u8?generation=7` | `7/index` | `application/vnd.apple.mpegurl` |
+| `/live/hls/init.mp4?generation=7` | `7/init` | `video/mp4` |
+| `/live/hls/segment.m4s?generation=7&seq=42` | `7/segment/42` | `video/mp4` |
+
+Each request checks the public session (401), URL (400), live status and
+generation (409). nginx forwards only the cookie to the data socket, which
+rechecks access (403) and worker generation (409). Unknown sequences return
+404; evicted ones return 410. Unavailable HLS returns 503, with `Retry-After: 3`
+for an incomplete or unsuitable window. The nginx snippet maps a missing
+HLS upstream to 503. Reads never select a channel or refresh activity.
+Responses are whole objects with `Content-Length`, `no-store`, no ranges,
+and a nine-second worker write deadline. Already delivered data may play
+after logout. Each response references at most one fragment (3 MiB `mdat`
+plus 256 KiB `moof`) or the smaller init/playlist.
+
+Each generation shares MP4 box bytes. The HLS playlist needs at least six
+continuous keyframe fragments spanning at least 15 seconds in the 30-second
+ring. The fixed target is five seconds. A separate map pins up to 8 MiB
+and 256 published fragments, including the current playlist. Removed
+fragments stay available for their duration plus their longest published
+playlist duration, measured from removal. Overcommit refuses publication.
+Allow up to 16 MiB shared box data plus in-flight responses, socket buffers
+and process overhead. See [measurements and open checks](live/13-hls-output.md).
+
 ### Installed live transport (stage 11)
 
 [Host installation](deploy.md#shared-live-stream) uses

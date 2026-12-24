@@ -121,6 +121,18 @@ export class LiveBuffer {
   #closed = false;
   #sequence = 0;
 
+  // Synchronous read only. Share immutable box bytes, never the ring itself.
+  snapshot() {
+    if (this.#closed || this.#init.length !== 2) return;
+    const first = this.#sequence - this.#recent.length + 1;
+    return {
+      init: this.#init.slice(),
+      scale: this.#scale,
+      first,
+      fragments: this.#recent.map((fragment, i) => ({ ...fragment, seq: first + i })),
+    };
+  }
+
   get stats() {
     return {
       bytes: this.#bytes + this.#header.length,

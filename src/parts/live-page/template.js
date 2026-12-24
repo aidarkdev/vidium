@@ -34,6 +34,12 @@ export default function template(state) {
         </label>
         <button class="btn" type="button" data-ref="fullscreen" data-action="fullscreen">${htmlEscape(labels.fullscreen)}</button>
       </div>
+      <fieldset class="live-mode">
+        <legend>${htmlEscape(labels.mode)}</legend>
+        <label><input type="radio" name="live-mode" value="mp4" data-ref="mp4" checked> MP4</label>
+        <label><input type="radio" name="live-mode" value="hls" data-ref="hls" disabled> HLS (Apple)</label>
+        <small data-ref="noHls">${htmlEscape(labels.noHls)}</small>
+      </fieldset>
     </div>
     <p role="alert" data-ref="switchError" hidden></p>
     <p role="alert" data-ref="error" ${failed ? '' : 'hidden'}>${htmlEscape(labels.failed)}</p>
