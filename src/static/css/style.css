@@ -78,6 +78,36 @@
 
 .live-status {
   margin-inline-start: 0.75rem;
+  white-space: nowrap;
+}
+
+.live-status::after {
+  content: '';
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-inline-start: 0.4em;
+  border: 0.12em solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+
+.live-status[aria-busy='true']::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .live-status[aria-busy='true']::after {
+    animation: live-refresh 1s linear infinite;
+  }
+}
+
+@keyframes live-refresh {
+  to {
+    transform: rotate(1turn);
+  }
 }
 
 .live-page small {

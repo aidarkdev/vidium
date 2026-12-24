@@ -259,7 +259,6 @@ http {
     const { chromium } = await import('playwright-core');
     const browser = await chromium.launch({
       executablePath: process.env.VIDIUM_CHROMIUM_PATH || '/usr/bin/google-chrome',
-      args: ['--autoplay-policy=no-user-gesture-required'],
     });
     try {
       const open = async (viewer) => {
@@ -288,6 +287,7 @@ http {
         await a.locator(`[data-id="${channels[index]}"]`).click();
       };
       const toggle = (page) => page.locator('[data-action="toggle"]').click();
+      await Promise.all([toggle(a), toggle(b)]);
       await Promise.all([playing(a, 3), playing(b, 3)]);
       console.log('two viewers decoding A');
       if (recovery) {
