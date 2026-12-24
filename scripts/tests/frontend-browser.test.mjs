@@ -140,7 +140,9 @@ for (const lang of ['en', 'ru']) {
       assert.equal((await partState(page, id)).channels[1].status, 'live');
       assert.ok(await page.evaluate(() => window.first.isConnected));
       assert.equal(await page.locator('.live-page li i').count(), 0);
-      assert.ok((await page.locator('.live-page li small').textContent()).includes(labels.checked));
+      assert.ok(
+        (await page.locator('.live-page li small').nth(1).textContent()).includes(labels.checked),
+      );
       assert.deepEqual(await page.evaluate(() => window.calls[0]), [
         '/api/live/heartbeat',
         'POST',
@@ -254,6 +256,45 @@ browserTest(
     assert.equal(await page.evaluate(() => window.calls.length), count);
   },
 );
+
+browserTest('live channel rows stay in place as availability and titles change', async (page) => {
+  await page.addStyleTag({
+    content: await readFile(new URL('../../src/static/css/style.css', import.meta.url), 'utf8'),
+  });
+  const labels = liveLabels('ru');
+  const channels = [
+    { id: 1, name: 'Канал с длинным названием', status: 'checking' },
+    { id: 2, name: 'Следующий канал', status: 'offline' },
+  ];
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+  });
+  await mountRealPart(page, {
+    id: 'live-page',
+    partName: 'live-page',
+    state: { channels, labels },
+  });
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    const positions = await page.evaluate(() => {
+      const part = window.__VIDIUM_TEST__.instances['live-page'];
+      const [channel, next] = part.state.channels;
+      return ['checking', 'live', 'checking', 'offline', 'error'].map((status, i) => {
+        const title = status === 'live' ? 'Длинное название эфира '.repeat(10) : null;
+        const checkedAt = i ? 100000 : null;
+        part.set('channels', [{ ...channel, status, title, checkedAt }, next]);
+        const [row, sibling] = part.refs.list.children;
+        return [
+          row.offsetHeight,
+          sibling.offsetTop,
+          row.querySelector('strong').offsetTop,
+          row.querySelector('small').offsetTop,
+        ];
+      });
+    });
+    for (const position of positions) assert.deepEqual(position, positions[0]);
+  }
+});
 
 browserTest('live channel keeps its last result during a check', async (page) => {
   const id = 'live-page';

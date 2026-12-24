@@ -10,8 +10,8 @@ export function channelHtml(channel, { labels, lang, source }) {
     <strong>${htmlEscape(name)}</strong>
     <span class="live-status" aria-busy="${checking}">${htmlEscape(status)}</span>
     ${channel.status === 'live' && !checking && !current ? `<button class="btn" type="button" data-action="switch" data-id="${htmlEscape(String(channel.id))}">${htmlEscape(labels.play)}</button>` : ''}
-    ${title ? `<div>${htmlEscape(title)}</div>` : ''}
-    ${checked ? `<small>${htmlEscape(labels.checked)}: ${htmlEscape(checked)}</small>` : ''}
+    <div class="live-title" title="${htmlEscape(title || '')}">${htmlEscape(title || '')}</div>
+    <small>${checked ? `${htmlEscape(labels.checked)}: ${htmlEscape(checked)}` : ''}</small>
   </li>`;
 }
 
