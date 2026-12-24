@@ -30,6 +30,15 @@ an internal URI. In [storage/paths.ts](../src/storage/paths.ts), `mediaPath`
 builds the physical filename and `mediaRedirect` builds that URI. See
 [protected media](server-runtime.md#protected-media-flow) and [deployment](deploy.md).
 
+For [live playback](server-runtime.md#live-transport-stage-08-staging-only),
+the queue worker checks availability. Only `handlers/api-live.ts`'s switch
+request connects to `vidium-live.socket`. systemd passes the listener to
+`live-service.ts`; `live-worker.ts` controls one source and an in-memory
+`LiveBuffer`. After authorization nginx follows the internal redirect to
+the service's separate data socket. Status reads SQLite. **Check:**
+`http-live-transport`, `worker-live`, `deploy` and the
+[host rehearsal](live/11-deploy.md).
+
 ## What imports what
 
 - `server.ts` imports handlers directly. Handlers use `lib/http.ts` for session,

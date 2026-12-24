@@ -201,6 +201,8 @@ server {
     }
 
     # Protected media — only via X-Accel-Redirect from Node
+    include /etc/nginx/snippets/vidium-live.conf;
+
     location /protected_media/ {
         internal;
         alias ${APP_DIR}/media/;
@@ -229,13 +231,45 @@ find "${DATA_DIR}" -type f -exec chmod 0600 {} +
 find "${MEDIA_DIR}" -type d -exec chmod 2750 {} +
 find "${MEDIA_DIR}" -type f -exec chmod 0640 {} +
 
+echo "=== Creating systemd units ==="
+cat > /etc/systemd/system/vidium-server.service << EOF
+[Unit]
+Description=vidium - server
+After=network.target
+
+[Service]
+Type=simple
+User=${APP_USER}
+Group=${APP_GROUP}
+WorkingDirectory=${APP_DIR}
+ExecStart=${NODE_BIN} --env-file=${APP_DIR}/.env src/server.ts
+UMask=0077
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 echo "=== Installing nginx config ==="
 STAMP="$(date -u +%Y%m%dT%H%M%SZ).$$"
+LIVE_SNIPPET=/etc/nginx/snippets/vidium-live.conf
+SNIPPET_BACKUP="${LIVE_SNIPPET}.backup.${STAMP}"
 SITE_BACKUP="${SITE_FILE}.backup.${STAMP}"
 ENABLED_BACKUP="${SITE_FILE}.enabled-backup.${STAMP}"
 SITE_EXISTED=false
 ENABLED_EXISTED=false
+SNIPPET_EXISTED=false
 
+if [ -d "${LIVE_SNIPPET}" ]; then
+  echo "ERROR: ${LIVE_SNIPPET} is a directory." >&2
+  exit 1
+fi
+if [ -e "${LIVE_SNIPPET}" ] || [ -L "${LIVE_SNIPPET}" ]; then
+  SNIPPET_EXISTED=true
+  cp -a "${LIVE_SNIPPET}" "${SNIPPET_BACKUP}"
+  echo "Saved nginx live snippet backup: ${SNIPPET_BACKUP}"
+fi
 if [ -e "${SITE_FILE}" ] || [ -L "${SITE_FILE}" ]; then
   SITE_EXISTED=true
   cp -a "${SITE_FILE}" "${SITE_BACKUP}"
@@ -251,7 +285,10 @@ elif [ "${FORCE_NGINX}" = true ] && [ "${SITE_EXISTED}" = true ]; then
 fi
 
 restore_nginx_config() {
-  rm -f "${SITE_FILE}" "${ENABLED_LINK}"
+  rm -f "${SITE_FILE}" "${ENABLED_LINK}" "${LIVE_SNIPPET}"
+  if [ "${SNIPPET_EXISTED}" = true ]; then
+    cp -a "${SNIPPET_BACKUP}" "${LIVE_SNIPPET}"
+  fi
   if [ "${SITE_EXISTED}" = true ]; then
     cp -a "${SITE_BACKUP}" "${SITE_FILE}"
   fi
@@ -260,6 +297,11 @@ restore_nginx_config() {
   fi
 }
 
+if ! bash "${APP_DIR}/scripts/setup/install-live.sh"; then
+  restore_nginx_config
+  echo "ERROR: live setup failed; the previous nginx configuration was restored." >&2
+  exit 1
+fi
 if ! install -o root -g root -m 0644 "${NGINX_TMP}" "${SITE_FILE}"; then
   restore_nginx_config
   echo "ERROR: failed to install the nginx site; the previous state was restored." >&2
@@ -280,7 +322,7 @@ ENABLED_TMP=
 
 if ! nginx -t; then
   restore_nginx_config
-  echo "ERROR: nginx configuration test failed; the previous site file and enabled state were restored." >&2
+  echo "ERROR: nginx configuration test failed; the previous site, snippet and enabled state were restored." >&2
   exit 1
 fi
 
@@ -291,26 +333,6 @@ if systemctl is-active --quiet nginx; then
 else
   systemctl restart nginx
 fi
-
-echo "=== Creating systemd units ==="
-cat > /etc/systemd/system/vidium-server.service << EOF
-[Unit]
-Description=vidium - server
-After=network.target
-
-[Service]
-Type=simple
-User=${APP_USER}
-Group=${APP_GROUP}
-WorkingDirectory=${APP_DIR}
-ExecStart=${NODE_BIN} --env-file=${APP_DIR}/.env src/server.ts
-UMask=0077
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
 
 cat > /etc/systemd/system/vidium-worker.service << EOF
 [Unit]
@@ -416,4 +438,5 @@ echo "  4. Start services:"
 echo "     systemctl enable --now vidium-server"
 echo "     systemctl enable --now vidium-worker"
 echo "     systemctl enable --now vidium-proxy-check.timer"
+echo "  5. Isolated live staging only: systemctl enable --now vidium-live.socket"
 echo ""

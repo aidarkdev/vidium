@@ -496,7 +496,25 @@ directory. Only the worker creates `${LIVE_SOCKET}.data` (`0660`). For
 separate nginx users grant group traversal and data socket access only.
 Never point nginx at the control socket. During a crash the internal proxy
 may return 502 until the five-second lease expires. Keep request cookies
-out of logs. No setup or production nginx changes are included.
+out of logs.
+
+### Installed live transport (stage 11)
+
+[Host installation](deploy.md#shared-live-stream) uses
+`scripts/setup/install-live.sh` and the nginx snippet `vidium-live.conf`.
+The server drop-in and live unit set `LIVE_SOCKET=/run/vidium-live/control`.
+The socket unit recreates `/run/vidium-live` (`vidium:vidium`, `0750`)
+at boot. The same owner/group applies to `control` (`0600`) and
+`control.data` (`0660`). `www-data` belongs to `vidium`; it cannot write
+the directory or connect to `control`. The internal location passes the
+session cookie, disables ranges, caching, proxy buffering and proxy temp
+files, and closes upstream on client abort. A stale data socket cannot
+activate anything. The next lock owner removes it.
+
+`KillMode=mixed` gives Node up to 10 seconds to close responses and stop
+children; systemd kills remaining cgroup members on main process exit or
+timeout. There is no automatic service restart. Keep activation disabled
+outside the stand pending stage 12.
 
 ### Manual video registration
 
@@ -643,7 +661,7 @@ For a fresh host, `setup.sh` runs the dependency installer and then the host con
 - runtime directories including `deploy/`
 - the dedicated `vidium` service account, root-owned code/runtime, private `.env`/database, and group-readable media for nginx
 - nginx site config with `/api/download` and `/api/play` rate limits, `/static/`, `/engine/`, `/parts/` aliases to `deploy/`, plus `/protected_media/`
-- systemd units for `vidium-server`, `vidium-worker`, and the `vidium-proxy-check` service/timer
+- systemd units for `vidium-server`, `vidium-worker`, `vidium-live` socket/service and the `vidium-proxy-check` service/timer
 - pinned Node.js and `yt-dlp` through `scripts/setup/install-dependencies.sh`
 
 The worker handles `SIGTERM`/`SIGINT` by stopping timers and new claims, then waiting for all active consumers, RSS, Shorts and disk maintenance. Its unit uses `KillMode=mixed` with `TimeoutStopSec=30min`, so systemd signals the worker first and kills the whole control group only after the grace period. If a forced stop leaves jobs in `processing`, startup returns them to `pending` without consuming a retry. Thumbnails are written to a `.part` file and atomically renamed.
