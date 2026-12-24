@@ -387,7 +387,7 @@ browserTest('live player separates local intent, worker state and media events',
   await toggle();
   assert.equal(await indicator(), labels.playing);
   assert.equal(await quality(), '360p');
-  assert.equal(await page.locator('[data-ref="program"]').textContent(), 'Channel 2 · <News>');
+  assert.equal(await page.locator('[data-ref="program"]').textContent(), 'Channel 2');
   await page.evaluate(() => {
     Object.defineProperty(window.video, 'videoHeight', { value: 480, configurable: true });
     window.video.dispatchEvent(new Event('loadedmetadata'));

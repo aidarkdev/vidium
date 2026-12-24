@@ -368,7 +368,7 @@ http {
         writeFileSync(`${dir}/480p`, '');
         await switchTo(2);
         await playing(a, 5);
-        await b.getByText('third · News').waitFor();
+        await b.locator('[data-ref="program"]').filter({ hasText: /^third$/ }).waitFor();
         assert.equal(await b.locator('video').getAttribute('src'), null);
         await toggle(b);
         await playing(b, 5);

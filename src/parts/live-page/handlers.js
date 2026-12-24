@@ -155,7 +155,7 @@ function renderStatus(part) {
 function renderProgram(part) {
   const { channels, source, height } = part.state;
   const channel = channels.find((item) => item.id === source?.channelId);
-  part.refs.program.textContent = [channel?.name, source?.title].filter(Boolean).join(' · ');
+  part.refs.program.textContent = channel?.name ?? '';
   const quality = height || source?.actualHeight;
   part.refs.quality.textContent = quality ? `${quality}p` : '';
 }
