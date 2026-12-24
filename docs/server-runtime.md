@@ -433,9 +433,9 @@ Each accepted change increments `live_state.generation` in SQLite and samples
 the saved height limit. `starting` becomes `live` once the buffer can serve a
 keyframe. If the buffer loses its last usable keyframe the status returns to
 `starting` until viewers can join again. Existing viewers stay connected.
-Repeat selections within the activity window renew it for 60 seconds without
-changing generation or restarting the source. After expiry a selection starts
-a new generation.
+Repeat selections of the same broadcast renew activity for 60 seconds without
+restarting the source. A new selection after expiry or with a different
+discovered video ID starts a new generation, even on the same channel.
 The worker checks ownership on data and every second, refreshing
 `worker_fresh_until` for five seconds. A switch closes viewers immediately
 and waits for child cleanup before starting the latest selection. The grace
@@ -458,7 +458,8 @@ complete fragment and 20 seconds between fragments.
 The old buffer closes and the worker waits for cleanup before retrying after
 3, 6, 12 and 24 seconds. Startup and each uninterrupted recovery window have
 a 60-second deadline including metadata and process startup. The retry count
-resets after 15 seconds of continuing fragment delivery with a usable keyframe.
+resets after at least four deliveries of complete fragments spanning 15 seconds
+with a usable keyframe and no gap over 10 seconds. A batch counts once.
 Exhaustion leaves `error`; a new selection can start the service again.
 Only fixed failure categories and generations are logged. See the
 [recovery stand](live/10-recovery.md#результат).

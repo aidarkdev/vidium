@@ -400,6 +400,112 @@ test('proxy failures exhaust four retries; playback cannot extend the recovery d
   }
 });
 
+test('reselecting during recovery follows a new broadcast on the same channel', async (t) => {
+  const tick = recoveryClock(t);
+  const cache = db.prepare(`INSERT OR REPLACE INTO channel_live_status
+    (channel_id,status,check_started_at,checked_at,youtube_id) VALUES (?,'live',1,?,?)`);
+  t.after(() => db.prepare('DELETE FROM channel_live_status WHERE channel_id=?').run(b));
+  const { worker, runs } = fixture(t, async (_url, height, _signal, id) => ({
+    id,
+    height,
+    title: id,
+  }));
+  const select = () => worker.select(b, Date.now() + 5000);
+  cache.run(b, Date.now(), 'livevideo01');
+  const first = select();
+  await tick(0);
+  runs[0].push(video);
+  runs[0].exit.resolve();
+  await tick(0);
+  assert.equal(state().status, 'reconnecting');
+  assert.equal(select(), first + 1);
+  cache.run(b, Date.now(), 'livevideo02');
+  assert.equal(select(), first + 2);
+  await tick(0);
+  runs[1].push(video);
+  await tick(3000);
+  assert.deepEqual(
+    runs.map((run) => run.source.id),
+    ['livevideo01', 'livevideo02'],
+  );
+  assert.equal(state().title, 'livevideo02');
+  assert.equal(state().status, 'live');
+});
+
+test('two fragments 16 seconds apart followed by EOF exhaust retries even with viewers', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  const first = worker.select(a);
+  await tick(0);
+  for (const [i, ms] of [3000, 6000, 12000, 24000, 0].entries()) {
+    const run = runs[i];
+    run.push(video.subarray(0, video.indexOf('moof') - 4));
+    run.push(fragment(0));
+    await tick(16000);
+    run.push(fragment(1));
+    assert.ok(recordLiveActivity(false, first + i));
+    run.exit.resolve();
+    await tick(0);
+    assert.equal(state().status, ms ? 'reconnecting' : 'error');
+    await tick(ms);
+  }
+  assert.equal(await worker.done, 'error');
+  assert.equal(runs.length, 5);
+});
+
+test('a long gap or a batched burst does not count as stable playback', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await tick(0);
+  runs[0].exit.reject(new Error('interrupted'));
+  await tick(0);
+  await tick(3000);
+  const run = runs[1];
+  run.push(video.subarray(0, video.indexOf('moof') - 4));
+  run.push(fragment(0));
+  await tick(11000);
+  run.push(fragment(1));
+  await tick(2000);
+  run.push(fragment(2));
+  await tick(2000);
+  run.push(fragment(3));
+  run.exit.resolve();
+  await tick(0);
+  await tick(3000);
+  assert.equal(runs.length, 2);
+  await tick(3000);
+  runs[2].push(video);
+  await tick(8000);
+  runs[2].push(fragment(3));
+  await tick(8000);
+  runs[2].push(fragment(4));
+  runs[2].exit.resolve();
+  await tick(0);
+  await tick(3000);
+  assert.equal(runs.length, 3);
+});
+
+test('steady fragment delivery restores the initial retry delay', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await tick(0);
+  runs[0].exit.reject(new Error('interrupted'));
+  await tick(0);
+  await tick(3000);
+  const run = runs[1];
+  run.push(video.subarray(0, video.indexOf('moof') - 4));
+  for (let i = 0; i < 4; i++) {
+    if (i) await tick(5000);
+    run.push(fragment(i));
+  }
+  run.exit.resolve();
+  await tick(0);
+  await tick(3000);
+  assert.equal(runs.length, 3);
+});
+
 test('brief bursts cannot keep renewing recovery', async (t) => {
   const tick = recoveryClock(t);
   const { worker, runs } = fixture(t);

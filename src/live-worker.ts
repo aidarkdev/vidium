@@ -163,7 +163,9 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
         item.video = source.id;
         item.stallAt = Date.now() + 40_000;
         let ready = false;
-        let readyAt = 0;
+        let stableSince = 0;
+        let lastDelivery = 0;
+        let deliveries = 0;
         let sequence = 0;
         await remux(source, controller.signal, (chunk) => {
           if (!current(item)) return;
@@ -172,15 +174,21 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
           const completed = buffer.stats.sequence;
           if (completed !== sequence) {
             sequence = completed;
-            item.stallAt = Date.now() + 20_000;
-            // A brief burst followed by EOF must not replenish the retry budget.
-            if (ready && canJoin && Date.now() - readyAt >= 15_000) item.retries = 0;
+            const now = Date.now();
+            item.stallAt = now + 20_000;
+            // Count a batch once. A gap over two normal fragment intervals breaks continuity.
+            if (!ready || now - lastDelivery > 10_000) {
+              stableSince = now;
+              deliveries = 0;
+            }
+            lastDelivery = now;
+            deliveries++;
+            if (canJoin && deliveries >= 4 && now - stableSince >= 15_000) item.retries = 0;
           }
           if (ready === canJoin) return;
           ready = canJoin;
           if (ready) {
             clearTimeout(timeout);
-            readyAt = Date.now();
             item.deadline = Infinity;
           }
           const status = ready ? 'live' : 'starting';
@@ -217,14 +225,16 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
       if (deadline !== undefined && (!(deadline > Date.now()) || !canSwitch(id))) return null;
       const row = channel.get(id, MANUAL_CHANNEL_ID);
       if (!row) return null;
-      if (selected?.id === id && active(selected)) return selected;
+      const video = typeof row.video === 'string' ? row.video : undefined;
+      if (selected?.id === id && (!video || video === selected.video) && active(selected))
+        return selected;
       const accepted = Date.now();
       const generation = begin.get(id, accepted + 5000)?.generation as number;
       return {
         id,
         generation,
         accepted,
-        video: typeof row.video === 'string' ? row.video : undefined,
+        video,
         retries: 0,
         deadline: accepted + 60_000,
         url: row.url as string,
