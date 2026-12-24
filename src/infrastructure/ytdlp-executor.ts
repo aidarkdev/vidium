@@ -13,8 +13,8 @@ import { dirname, join } from 'node:path';
 
 export const mediaSlots = ['media-1', 'media-2', 'media-3'] as const;
 export type MediaSlot = (typeof mediaSlots)[number];
-type Slot = 'catalog' | MediaSlot;
-const slots: Slot[] = ['catalog', ...mediaSlots];
+type Slot = 'catalog' | 'discovery' | MediaSlot;
+const slots: Slot[] = ['catalog', ...mediaSlots, 'discovery'];
 
 // Bound synchronous reads on the worker's event loop, even for a misconfigured path.
 const maxCookieBytes = 8 * 1024 ** 2;
@@ -194,6 +194,10 @@ export function createRegistry(dbPath: string, source: string, proxy = false) {
     return draining || (!probing && Date.now() >= retryAt);
   }
 
+  function hasQueueCapacity() {
+    return running.size - Number(running.has('discovery')) < limit;
+  }
+
   function dispatch() {
     clearTimeout(wake);
     if (!draining && waiting.length && retryAt > Date.now()) {
@@ -201,8 +205,11 @@ export function createRegistry(dbPath: string, source: string, proxy = false) {
       wake = setTimeout(dispatch, retryAt - Date.now());
       return;
     }
-    while (running.size < limit && canStart()) {
-      const index = waiting.findIndex(({ slot }) => !running.has(slot));
+    while (canStart()) {
+      // Discovery has its own permit but participates in the same proxy cooldown.
+      const index = waiting.findIndex(
+        ({ slot }) => !running.has(slot) && (slot === 'discovery' || hasQueueCapacity()),
+      );
       if (index < 0) return;
       const [next] = waiting.splice(index, 1);
       running.add(next.slot);
@@ -261,8 +268,8 @@ export function createRegistry(dbPath: string, source: string, proxy = false) {
   }
   return {
     execute,
-    hasCapacity: () => canStart() && running.size < limit,
-    canStart: () => canStart() && (!retryAt || running.size < limit),
+    canDiscover: () => canStart() && !running.has('discovery'),
+    canStart: () => canStart() && (!retryAt || hasQueueCapacity()),
     drain() {
       // The worker stops polling on shutdown. Finish already claimed steps.
       draining = true;

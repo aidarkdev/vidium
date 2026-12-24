@@ -12,7 +12,7 @@ run `node --run test:browser`.
 Browser <-- HTTP --> nginx <-- proxy --> Node server
                        |                    |  +-- checks files, admin deletes --> MEDIA_DIR
                        +-- reads deploy/    |
-                       +-- reads MEDIA_DIR  | reads and writes
+                        +-- reads MEDIA_DIR  | reads and writes
                                             v
                           SQLite (catalog, sessions, jobs, limits)
                                             ^
@@ -20,7 +20,7 @@ Browser <-- HTTP --> nginx <-- proxy --> Node server
                                       One Node worker
                                             +-- writes and cleans MEDIA_DIR
                                             +-- fetches RSS and thumbnails over HTTP
-                                            +-- runs yt-dlp (catalog and media)
+                                             +-- runs yt-dlp (catalog, media, live discovery)
                                             +-- runs ffmpeg (audio remux)
 ```
 
@@ -31,7 +31,9 @@ builds the physical filename and `mediaRedirect` builds that URI. See
 [protected media](server-runtime.md#protected-media-flow) and [deployment](deploy.md).
 
 For [live playback](server-runtime.md#live-transport-stage-08-staging-only),
-the queue worker checks availability. Only `handlers/api-live.ts`'s switch
+the queue worker checks availability in a dedicated `discovery` slot
+([scheduling](server-runtime.md#live-channel-discovery), `http-live-discovery`).
+Only `handlers/api-live.ts`'s switch
 request connects to `vidium-live.socket`. systemd passes the listener to
 `live-service.ts`; `live-worker.ts` controls one source and an in-memory
 `LiveBuffer`. After authorization nginx follows the internal redirect to

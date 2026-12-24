@@ -407,6 +407,34 @@ test('worker registry bounds live children, bypasses busy IDs and drains FIFO at
   assert.equal(await start('catalog'), paths[2]);
 });
 
+test('one discovery slot runs alongside a saturated queue without expanding its limit', async () => {
+  const registry = createRegistry('', '');
+  registry.setLimit(1);
+  const catalog = Promise.withResolvers();
+  const discovery = Promise.withResolvers();
+  const starts = [];
+  const run = (slot, gate) =>
+    registry.execute(slot, async () => {
+      starts.push(slot);
+      await gate?.promise;
+    });
+  const calls = [
+    run('catalog', catalog),
+    run('media-1'),
+    run('discovery', discovery),
+    run('discovery'),
+  ];
+  await Promise.resolve();
+  assert.deepEqual(starts, ['catalog', 'discovery']);
+  assert.equal(registry.canDiscover(), false);
+  catalog.resolve();
+  await calls[1];
+  assert.deepEqual(starts, ['catalog', 'discovery', 'media-1']);
+  discovery.resolve();
+  await Promise.all(calls);
+  assert.deepEqual(starts, ['catalog', 'discovery', 'media-1', 'discovery']);
+});
+
 test('one permit serves both groups and recovers from a bounded tunnel outage', async (t) => {
   let now = 100;
   t.mock.method(Date, 'now', () => now);
@@ -421,12 +449,14 @@ test('one permit serves both groups and recovers from a bounded tunnel outage', 
     );
     now += delay - 1;
     assert.equal(registry.canStart(), false);
+    assert.equal(registry.canDiscover(), false);
     now++;
     assert.equal(registry.canStart(), true);
   }
   const gate = Promise.withResolvers();
   const probe = registry.execute('media-1', () => gate.promise);
   assert.equal(registry.canStart(), false);
+  assert.equal(registry.canDiscover(), false);
   const starts = [];
   async function group(slot) {
     for (let i = 0; i < 3; i++) {

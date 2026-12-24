@@ -1,6 +1,6 @@
 import { db } from '../lib/db.ts';
 import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
-import { LiveCheckCancelled, type fetchLiveStream } from '../infrastructure/ytdlp.ts';
+import { canCheckLive, fetchLiveStream, LiveCheckCancelled } from '../infrastructure/ytdlp.ts';
 
 const pageActive = db.prepare('SELECT 1 FROM live_state WHERE id = 1 AND page_active_at > ?');
 const checking =
@@ -29,6 +29,14 @@ const finish = db.prepare(`
 export function recoverLiveChecks() {
   db.prepare(`UPDATE channel_live_status SET status = 'error', checked_at = check_started_at,
     youtube_id = NULL, title = NULL WHERE status = 'checking'`).run();
+}
+
+export async function pollLiveChannels(stopping: () => boolean) {
+  while (!stopping() && canCheckLive()) {
+    const check = startLiveCheck(fetchLiveStream);
+    if (!check) return;
+    await check;
+  }
 }
 
 export function startLiveCheck(fetchStream: typeof fetchLiveStream) {

@@ -303,15 +303,17 @@ is pending the visible page rereads the list every three seconds without
 additional heartbeats. The regular 15-second refresh resumes on its own
 once the results are fresh. Hiding the tab cancels both schedules.
 
-The catalog consumer alternates ordinary jobs with single channel checks while
-page activity is less than 60 seconds old. Discovery creates no queue rows.
-With a free yt-dlp permit it selects unchecked channels first, then the oldest
-result at least 60 seconds old. The catalog executor holds one permit for the
+The queue worker polls `catalog/live-discovery.ts` on startup and every two
+seconds. A single sweep checks channels sequentially while page activity is
+less than 60 seconds old. Discovery creates no queue rows. It selects unchecked
+channels first, then the oldest result at least 60 seconds old. The dedicated
+`discovery` executor holds its slot for the
 flat `/streams` listing and optional confirmation of active candidates, each
 bounded by the metadata timeout. Before confirmation it checks activity and
 ownership again. A disabled channel loses its cache row; late writes require
 the original check. After five minutes the API reports abandoned checks as
-errors. Startup recovers interrupted checks under the worker lock.
+errors. Startup recovers interrupted checks under the worker lock. Shutdown
+waits for the current check and prevents another claim.
 
 ## Queue scheduling
 
@@ -391,12 +393,15 @@ The worker creates executors on demand. `catalog` runs channel crawls and
 Chapters use the same executor as the download. Each serializes calls until
 subprocess cleanup completes, including timeout and error paths. A shared FIFO
 admits the oldest runnable call up to `ytdlp_limit`; a busy executor cannot
-reserve a permit for its next call.
+reserve a permit for its next call. The `discovery` slot uses `discovery.txt`
+and runs independently of catalog and media capacity. It adds at most one
+yt-dlp process above `ytdlp_limit` in the queue worker. Including the separate
+live playback worker, the combined maximum is `ytdlp_limit + 2` at steady state.
 This is an in-process guarantee: run only one worker. RSS, thumbnails and FFmpeg
 do not acquire an executor.
 
 With a configured proxy, explicit `proxy_connection_failed` diagnostics pause new
-catalog and media claims and queued yt-dlp calls for 5 seconds. One call probes
+catalog, media and discovery claims and queued yt-dlp calls for 5 seconds. One call probes
 after the pause. A partial crawl can still publish entries while reporting a
 proxy failure. Repeated tunnel failures double the delay up to 60 seconds.
 An inconclusive probe (e.g. unavailable cookies or a missing executable) repeats
