@@ -185,13 +185,12 @@ test('60 seconds from acceptance or playback heartbeat, independent of page acti
   for (const playing of [false, true]) {
     const { worker, runs } = fixture(t);
     const gen = worker.select(a);
-    t.mock.timers.tick(30000);
     await setImmediate();
     const [run] = runs;
     run.push(video);
     const res = viewer();
     assert.ok(worker.join(gen, res) > 0);
-    progress(t, run, 29000);
+    progress(t, run, 59000);
     recordLiveActivity(true, playing && gen);
     if (playing) progress(t, run, 59000, 20);
     assert.equal(state().status, 'live');
@@ -305,7 +304,7 @@ test('only complete fragments refresh watchdog; wait for cleanup, fence late byt
   const gen = worker.select(a);
   await tick(0);
   const old = runs[0];
-  await tick(39000);
+  await tick(19000);
   old.push(video);
   const viewers = [viewer(), viewer()];
   for (const v of viewers) assert.ok(worker.join(gen, v));
@@ -330,13 +329,13 @@ test('only complete fragments refresh watchdog; wait for cleanup, fence late byt
   for (const v of [viewer(), viewer()]) assert.ok(worker.join(gen + 1, v));
 });
 
-test('silent startup expires after 40 seconds and a new choice supersedes cleanup', async (t) => {
+test('silent startup expires after 20 seconds and a new choice supersedes cleanup', async (t) => {
   const tick = recoveryClock(t);
   const { worker, runs } = fixture(t);
   const first = worker.select(a);
   await tick(0);
   runs[0].push(video.subarray(0, video.indexOf('moof') - 4));
-  await tick(40000);
+  await tick(20000);
   assert.equal(state().status, 'reconnecting');
   assert.ok(runs[0].signal.aborted);
   assert.equal(worker.select(b), first + 2);
@@ -372,31 +371,80 @@ test('EOF refreshes the same broadcast; confirmed end updates cache atomically',
   assert.equal(runs.length, 1);
 });
 
+test('slow metadata leaves room for another attempt; late results cannot start FFmpeg', async (t) => {
+  const tick = recoveryClock(t);
+  const signals = [];
+  const { worker, runs } = fixture(t, async (_url, height, signal) => {
+    signals.push(signal);
+    if (signals.length === 1) await once(signal, 'abort');
+    return { id: 'livevideo01', title: 'news', height };
+  });
+  const gen = worker.select(a);
+  await tick(21999);
+  assert.equal(signals[0].aborted, false);
+  await tick(1);
+  assert.ok(signals[0].aborted);
+  assert.equal(runs.length, 0);
+  await tick(3000);
+  runs[0].push(video);
+  assert.equal(state().generation, gen + 1);
+  assert.equal(state().status, 'live');
+});
+
+test('first attempt includes metadata in its 32 second budget', async (t) => {
+  const tick = recoveryClock(t);
+  const pending = Promise.withResolvers();
+  const { worker, runs } = fixture(t, () => pending.promise);
+  worker.select(a);
+  await tick(14000);
+  pending.resolve({ id: 'livevideo01', height: 360, title: 'news' });
+  await tick(0);
+  await tick(17999);
+  assert.equal(runs[0].signal.aborted, false);
+  await tick(1);
+  assert.ok(runs[0].signal.aborted);
+});
+
+test('Retry-After delays recovery and cannot extend the overall deadline', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await tick(0);
+  runs[0].exit.reject(Object.assign(new Error('source_refused'), { until: Date.now() + 8000 }));
+  await tick(0);
+  await tick(7999);
+  assert.equal(runs.length, 1);
+  await tick(1);
+  assert.equal(runs.length, 2);
+  runs[1].exit.reject(Object.assign(new Error('source_refused'), { until: Date.now() + 60000 }));
+  assert.equal(await worker.done, 'error');
+});
+
 test('proxy failures exhaust four retries; playback cannot extend the recovery deadline', async (t) => {
   const tick = recoveryClock(t);
   for (const hang of [false, true]) {
     let calls = 0;
     const { worker } = fixture(t, async (_url, _limit, signal) => {
       calls++;
-      if (hang && calls === 2) await once(signal, 'abort');
+      if (hang && calls >= 2) await once(signal, 'abort');
       throw new Error('yt-dlp exited with code 1: proxy_connection_failed');
     });
     const gen = worker.select(a);
     await tick(0);
-    for (const ms of [3000, 6000, 12000, 24000]) {
+    for (const ms of hang ? [3000, 22000, 6000, 22000] : [3000, 6000, 12000, 24000]) {
       assert.equal(state().status, 'reconnecting');
       assert.ok(recordLiveActivity(false, state().generation));
       await tick(ms);
     }
     if (hang) {
-      await tick(14999);
+      await tick(6999);
       assert.equal(state().status, 'reconnecting');
       await tick(1);
     }
     assert.equal(await worker.done, 'error');
-    assert.equal(state().generation, gen + (hang ? 1 : 4));
+    assert.equal(state().generation, gen + (hang ? 3 : 4));
     assert.equal(state().status, 'error');
-    assert.equal(calls, hang ? 2 : 5);
+    assert.equal(calls, hang ? 3 : 5);
   }
 });
 

@@ -40,6 +40,7 @@ interface Selection {
   accepted: number;
   video?: string;
   retries: number;
+  retryAfter?: number;
   deadline: number;
   stallAt?: number;
   controller: AbortController;
@@ -109,18 +110,21 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
     return false;
   }
 
-  function retry(item: Selection, reason: string) {
+  function retry(item: Selection, reason: string, retryAfter?: number) {
     if (!current(item)) return;
     console.warn(`live generation ${item.generation}: ${reason}`);
     if (item.retries >= 4) return stop('error');
     const now = Date.now();
+    const deadline = Math.min(item.deadline, now + 60_000);
+    if (retryAfter && retryAfter >= deadline) return stop('error');
     const row = reconnect.get(now + 5000, item.generation);
     if (!row) return stop();
     cancel();
     selected = {
       ...item,
       retries: item.retries + 1,
-      deadline: Math.min(item.deadline, now + 60_000),
+      deadline,
+      retryAfter,
       generation: row.generation as number,
       stallAt: undefined,
       controller: new AbortController(),
@@ -152,11 +156,17 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
       try {
         if (!current(item)) return;
         if (item.retries) {
-          await timers.setTimeout(3000 * 2 ** (item.retries - 1), undefined, {
+          const delay = Math.max(
+            3000 * 2 ** (item.retries - 1),
+            (item.retryAfter ?? 0) - Date.now(),
+          );
+          await timers.setTimeout(delay, undefined, {
             signal: controller.signal,
           });
           if (!current(item)) continue;
         }
+        // Reserve time for a fresh source if the first attempt hangs.
+        item.stallAt = Date.now() + 22_000;
         const source = await resolve(item.url, item.limit, controller.signal, item.video);
         if (!current(item)) continue;
         if (!source) {
@@ -164,7 +174,10 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
           return;
         }
         item.video = source.id;
-        item.stallAt = Date.now() + 40_000;
+        item.stallAt = Math.min(
+          Date.now() + 20_000,
+          item.retries ? item.deadline : item.deadline - 28_000,
+        );
         let ready = false;
         let stableSince = 0;
         let lastDelivery = 0;
@@ -216,7 +229,8 @@ export function createLiveWorker(resolve = resolveSource, remux = remuxSource) {
           : message === 'url_expired'
             ? 'url_expired'
             : 'interrupted';
-        retry(item, reason);
+        const until = error instanceof Error && 'until' in error ? error.until : undefined;
+        retry(item, reason, typeof until === 'number' ? until : undefined);
       }
     }
   }

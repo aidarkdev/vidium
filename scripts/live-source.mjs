@@ -73,8 +73,7 @@ async function remux(formats, proxy, { ca, onData } = {}) {
       failure = error;
       ffmpeg.kill('SIGKILL');
     },
-    ca,
-    console.error,
+    { ca, log: console.error },
   );
   const ffmpeg = spawn('ffmpeg', ffmpegArgs(gateway.urls, 90), {
     stdio: ['ignore', onData ? 'pipe' : 'inherit', 'pipe'],

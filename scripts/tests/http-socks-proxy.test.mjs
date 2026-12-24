@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { startHttpSocksProxy } from '../../src/infrastructure/http-socks-proxy.ts';
 import { LiveBuffer } from '../../src/infrastructure/live-buffer.ts';
+import { startHlsGateway } from '../../src/infrastructure/live-hls.js';
 import { newest, remux, select } from '../live-source.mjs';
 
 async function listen(t, handler) {
@@ -193,7 +194,9 @@ test('HTTPS HLS over SOCKS', { timeout: 30000 }, async (t) => {
     paths.push(req.url);
     assert.equal(req.headers.range, 'bytes=0-');
     assert.equal(req.headers['user-agent'], 'test-agent');
-    if (req.url === '/drop.ts') {
+    if (mode === 'recover' && paths.length === 1) return res.writeHead(503).end();
+    if (mode === 'limited') return res.writeHead(429, { 'Retry-After': '30' }).end();
+    if (req.url === '/drop.ts' || (mode === 'recover' && paths.length === 3)) {
       res.writeHead(200, { 'Content-Length': 10000 });
       return res.write(media['/v.ts'].subarray(0, 512), () => res.socket.destroy());
     }
@@ -223,7 +226,7 @@ test('HTTPS HLS over SOCKS', { timeout: 30000 }, async (t) => {
   const run = async (scenario) => {
     mode = scenario;
     paths.length = tunnels = 0;
-    const inputs = (mode === 'ok' ? ['v', 'a'] : ['v']).map((name) => ({
+    const inputs = (['ok', 'recover'].includes(mode) ? ['v', 'a'] : ['v']).map((name) => ({
       url: `https://127.0.0.1:${origin}/${name}.m3u8`,
       http_headers: { 'User-Agent': 'test-agent' },
     }));
@@ -244,10 +247,45 @@ test('HTTPS HLS over SOCKS', { timeout: 30000 }, async (t) => {
     assert.equal(tunnels, 2);
     assert.deepEqual(paths, ['/v.m3u8']);
   });
-  await t.test('lost tunnel during second segment stops the current FFmpeg', async () => {
+  await t.test('one FFmpeg survives a 503 playlist and a truncated segment', async () => {
+    const buffer = new LiveBuffer();
+    buffer.push(await run('recover'));
+    assert.equal(buffer.stats.fragments, 1);
+    assert.deepEqual(paths, ['/v.m3u8', '/v.m3u8', '/v.ts', '/v.ts', '/a.m3u8', '/a.ts']);
+  });
+  await t.test('a persistent dropped segment exhausts two local retries', async () => {
     await assert.rejects(run('drop'), /source_failed/);
-    assert.deepEqual(paths, ['/v.m3u8', '/v.ts', '/drop.ts']);
-    assert.equal(tunnels, 1);
+    assert.deepEqual(paths, ['/v.m3u8', '/v.ts', '/drop.ts', '/drop.ts', '/drop.ts']);
+    assert.equal(tunnels, 3);
+  });
+  await t.test('rate limits propagate to the worker without local retries', async () => {
+    const now = Date.now();
+    await assert.rejects(
+      run('limited'),
+      (err) => err.message === 'source_refused' && err.until >= now + 30000,
+    );
+    assert.deepEqual(paths, ['/v.m3u8']);
+  });
+  await t.test('switching cancels local retries without reporting a source failure', async () => {
+    mode = 'recover';
+    paths.length = 0;
+    const controller = new AbortController();
+    const gateway = await startHlsGateway(
+      [{ url: `https://127.0.0.1:${origin}/v.m3u8`, http_headers: { 'User-Agent': 'test-agent' } }],
+      proxy.url,
+      assert.fail,
+      { ca: trusted.cert, signal: controller.signal },
+    );
+    try {
+      const received = once(good, 'request');
+      const disconnected = assert.rejects(fetch(gateway.urls[0]), /fetch failed/);
+      await received;
+      controller.abort();
+      await disconnected;
+      assert.deepEqual(paths, ['/v.m3u8']);
+    } finally {
+      gateway.close();
+    }
   });
   await t.test('first refusal stops FFmpeg without retry', async () => {
     await assert.rejects(run('refused'), /source_refused/);
