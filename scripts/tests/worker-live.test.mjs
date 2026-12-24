@@ -391,21 +391,45 @@ test('slow metadata leaves room for another attempt; late results cannot start F
   assert.equal(state().status, 'live');
 });
 
-test('first attempt includes metadata in its 32 second budget', async (t) => {
+test('a viewer can finish startup after a minute with full per-stage timeouts', async (t) => {
   const tick = recoveryClock(t);
-  const pending = Promise.withResolvers();
+  let pending = Promise.withResolvers();
   const { worker, runs } = fixture(t, () => pending.promise);
-  worker.select(a);
-  await tick(14000);
-  pending.resolve({ id: 'livevideo01', height: 360, title: 'news' });
+  const gen = worker.select(a);
+  const source = { id: 'livevideo01', height: 360, title: 'news' };
+  await tick(21000);
+  pending.resolve(source);
   await tick(0);
-  await tick(17999);
+  await tick(19000);
   assert.equal(runs[0].signal.aborted, false);
-  await tick(1);
+  pending = Promise.withResolvers();
+  runs[0].exit.reject(new Error('interrupted'));
+  await tick(0);
+  assert.ok(recordLiveActivity(false, gen + 1));
+  await tick(3000);
+  await tick(19000);
+  pending.resolve(source);
+  await tick(0);
+  await tick(19000);
+  runs[1].push(video);
+  assert.equal(state().generation, gen + 1);
+  assert.equal(state().status, 'live');
+});
+
+test('fragments without an initial keyframe cannot prolong startup indefinitely', async (t) => {
+  const tick = recoveryClock(t);
+  const { worker, runs } = fixture(t);
+  worker.select(a);
+  await tick(0);
+  runs[0].push(video.subarray(0, video.indexOf('moof') - 4));
+  await tick(15000);
+  runs[0].push(fragment(0, { key: false }));
+  await tick(5000);
+  assert.equal(state().status, 'reconnecting');
   assert.ok(runs[0].signal.aborted);
 });
 
-test('Retry-After delays recovery and cannot extend the overall deadline', async (t) => {
+test('Retry-After delays recovery but a single pause of a minute is rejected', async (t) => {
   const tick = recoveryClock(t);
   const { worker, runs } = fixture(t);
   worker.select(a);
@@ -420,7 +444,7 @@ test('Retry-After delays recovery and cannot extend the overall deadline', async
   assert.equal(await worker.done, 'error');
 });
 
-test('proxy failures exhaust four retries; playback cannot extend the recovery deadline', async (t) => {
+test('proxy failures and metadata stalls exhaust four retries even with a viewer', async (t) => {
   const tick = recoveryClock(t);
   for (const hang of [false, true]) {
     let calls = 0;
@@ -431,20 +455,16 @@ test('proxy failures exhaust four retries; playback cannot extend the recovery d
     });
     const gen = worker.select(a);
     await tick(0);
-    for (const ms of hang ? [3000, 22000, 6000, 22000] : [3000, 6000, 12000, 24000]) {
+    for (const ms of [3000, 6000, 12000, 24000]) {
       assert.equal(state().status, 'reconnecting');
       assert.ok(recordLiveActivity(false, state().generation));
       await tick(ms);
-    }
-    if (hang) {
-      await tick(6999);
-      assert.equal(state().status, 'reconnecting');
-      await tick(1);
+      if (hang) await tick(22000);
     }
     assert.equal(await worker.done, 'error');
-    assert.equal(state().generation, gen + (hang ? 3 : 4));
+    assert.equal(state().generation, gen + 4);
     assert.equal(state().status, 'error');
-    assert.equal(calls, hang ? 3 : 5);
+    assert.equal(calls, 5);
   }
 });
 
