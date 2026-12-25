@@ -12,6 +12,7 @@ export function channelHtml(channel, { labels, lang, source }) {
     ${channel.status === 'live' && !checking && !current ? `<button class="btn" type="button" data-action="switch" data-id="${htmlEscape(String(channel.id))}">${htmlEscape(labels.play)}</button>` : ''}
     <div class="live-title" title="${htmlEscape(title || '')}">${htmlEscape(title || '')}</div>
     <small>${checked ? `${htmlEscape(labels.checked)}: ${htmlEscape(checked)}` : ''}</small>
+    <button class="btn" type="button" data-action="check" data-channel-id="${htmlEscape(String(channel.id))}" aria-label="${htmlEscape(`${labels.check}: ${name}`)}" ${checking ? 'disabled' : ''}>${htmlEscape(labels.check)}</button>
   </li>`;
 }
 
@@ -39,6 +40,7 @@ export default function template(state) {
       <small data-ref="noHls">${htmlEscape(labels.noHls)}</small>
     </div>
     <p role="alert" data-ref="switchError" hidden></p>
+    <p role="alert" data-ref="checkError" hidden></p>
     <p role="alert" data-ref="error" ${failed ? '' : 'hidden'}>${htmlEscape(labels.failed)}</p>
     <p data-ref="empty" ${failed || channels.length ? 'hidden' : ''}>${htmlEscape(labels.empty)}</p>
     <ul data-ref="list">${channelsHtml(state)}</ul>

@@ -30,6 +30,9 @@ export function bakeLivePage(lang: string) {
     'error',
     'current',
     'checked',
+    'check',
+    'checkFailed',
+    'checkLimited',
   ];
   return {
     id: 'live-page',

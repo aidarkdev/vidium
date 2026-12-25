@@ -129,13 +129,70 @@ test('only explicit authenticated activity extends independent shared timestamps
   assert.equal(db.prepare('SELECT count(*) n FROM jobs').get().n, 0);
 });
 
+test('manual discovery targets one enabled channel and coalesces requests without switching', async () => {
+  const a = enable('news');
+  const b = enable('other');
+  const disabled = seedChannel({ name: 'disabled' });
+  const cookie = h.sessionCookie(h.seedUser()).header;
+  const second = h.sessionCookie(h.seedUser()).header;
+  const path = '/api/live/check';
+  const post = { method: 'POST', cookie, json: { channelId: a.id } };
+  await readJson(await h.sameOrigin(path, { ...post, cookie: '' }), 401);
+  await readJson(await h.hostileOrigin(path, post), 403);
+  for (const json of [{}, { channelId: 1 }, { channelId: '2' }, { ...post.json, url: 'bad' }])
+    await readJson(await h.sameOrigin(path, { ...post, json }), 400);
+  await readJson(await h.sameOrigin(path, { ...post, json: { channelId: disabled.id } }), 404);
+  recordLiveActivity(true, false);
+  await startLiveCheck(async () => ({ youtubeId: 'secret00001', title: 'News' }));
+  await startLiveCheck(async () => null);
+  db.prepare(
+    "UPDATE live_state SET status='live', channel_id=?, generation=9, page_active_at=NULL",
+  ).run(a.id);
+  await readJson(await h.sameOrigin(path, post), 202);
+  await readJson(await h.sameOrigin(path, post), 429);
+  const gate = Promise.withResolvers();
+  const check = startLiveCheck(async (url) => {
+    assert.equal(url, a.url);
+    await gate.promise;
+    return null;
+  });
+  await readJson(await h.sameOrigin(path, { ...post, cookie: second }), 202);
+  assert.equal(startLiveCheck(assert.fail), undefined);
+  gate.resolve();
+  await check;
+  assert.ok(liveChannels().every((row) => row.status === 'offline'));
+  assert.equal(
+    db.prepare("SELECT generation FROM live_state WHERE status='live'").get().generation,
+    9,
+  );
+  await readJson(await h.sameOrigin(path, { ...post, json: { channelId: b.id } }), 202);
+  await startLiveCheck(async (url) => {
+    assert.equal(url, b.url);
+    return null;
+  });
+});
+
+test('live stays selectable without another background check', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  enable('news');
+  recordLiveActivity(true, false);
+  await startLiveCheck(async () => ({ youtubeId: 'secret00001', title: 'News' }));
+  const [cached] = liveChannels();
+  now += 7 * 86400000;
+  recordLiveActivity(true, false);
+  assert.equal(startLiveCheck(assert.fail), undefined);
+  assert.equal(cached.pending, false);
+  assert.deepEqual(liveChannels(), [cached]);
+});
+
 test('opening live with expired results triggers one shared check on the first visible heartbeat', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { id } = enable('news');
   const cookie = h.sessionCookie(h.seedUser()).header;
   db.prepare(`INSERT INTO channel_live_status(channel_id,status,checked_at,check_started_at)
-              VALUES (?,'live',?,?)`).run(id, now - 59999, now - 61000);
+              VALUES (?,'error',?,?)`).run(id, now - 299999, now - 301000);
   assert.equal(liveChannels()[0].pending, false);
   now++;
   const page = h.parseBaked(await h.readHtml(await h.request('/live', { cookie })))['live-page'];
@@ -179,7 +236,7 @@ test('long sweeps use oldest result first and expire page activity at exactly 60
   await check();
   now++;
   assert.equal(check(), undefined);
-  now += 5000;
+  now += 245000;
   recordLiveActivity(true, false);
   await check();
   await check();

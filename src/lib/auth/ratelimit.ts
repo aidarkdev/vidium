@@ -66,3 +66,7 @@ export function checkRegistrationRateLimit(ip: string): boolean {
 export function checkSwitchRateLimit(userId: number): boolean {
   return consume(`live:${userId}`, 1, 15_000);
 }
+
+export function checkLiveRefreshRateLimit(userId: number, channelId: number): boolean {
+  return consume(`live-check:${userId}:${channelId}`, 1, 15_000);
+}

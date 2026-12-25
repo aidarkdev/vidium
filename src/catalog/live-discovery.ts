@@ -1,4 +1,5 @@
 import { db } from '../lib/db.ts';
+import { LIVE_RECHECK_MS } from './live.ts';
 import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
 import { canCheckLive, fetchLiveStream, LiveCheckCancelled } from '../infrastructure/ytdlp.ts';
 
@@ -11,7 +12,7 @@ const claim = db.prepare(`
   SELECT c.id, 'checking', ? FROM channels c
   LEFT JOIN channel_live_status s ON s.channel_id = c.id
   WHERE c.live_enabled = 1 AND c.id != ?
-    AND (s.channel_id IS NULL OR (s.status != 'checking' AND s.checked_at <= ?))
+    AND (s.channel_id IS NULL OR (s.status IN ('offline','error') AND s.checked_at <= ?))
   ORDER BY s.checked_at, c.id LIMIT 1
   ON CONFLICT(channel_id) DO UPDATE SET status = 'checking',
     check_started_at = excluded.check_started_at, youtube_id = NULL, title = NULL
@@ -42,7 +43,7 @@ export async function pollLiveChannels(stopping: () => boolean) {
 export function startLiveCheck(fetchStream: typeof fetchLiveStream) {
   const now = Date.now();
   if (!pageActive.get(now - 60_000)) return;
-  const channel = claim.get(now, MANUAL_CHANNEL_ID, now - 60_000) as
+  const channel = claim.get(now, MANUAL_CHANNEL_ID, now - LIVE_RECHECK_MS) as
     | { channel_id: number; url: string }
     | undefined;
   if (!channel) return;

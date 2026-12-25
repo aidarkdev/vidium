@@ -124,22 +124,28 @@
   border-bottom: var(--border-width) solid var(--border-default);
 }
 
-.live-title,
-.live-page li small {
+.live-title {
   grid-column: 1 / -1;
   min-height: 1.5em;
-}
-
-.live-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .live-status,
-.live-page li button {
+.live-page li [data-action="switch"] {
   grid-area: 1 / 2;
   justify-self: end;
+}
+
+.live-page li [data-action="check"] {
+  grid-area: 3 / 2;
+  justify-self: end;
+}
+
+.live-page li small {
+  grid-area: 3 / 1;
+  min-height: 2.75rem;
 }
 
 .live-status {
