@@ -1,6 +1,8 @@
 import { db, immediate } from '../lib/db.ts';
 import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
 
+export const LIVE_RECHECK_MS = 5 * 60_000;
+
 const pageHeartbeat = db.prepare('UPDATE live_state SET page_active_at = ? WHERE id = 1');
 const active = `status IN ('starting','live','reconnecting') AND worker_fresh_until > ?
   AND EXISTS (SELECT 1 FROM channels WHERE id = channel_id AND live_enabled = 1)`;
@@ -33,11 +35,27 @@ export function liveStatus() {
 const available =
   db.prepare(`SELECT 1 FROM channels c JOIN channel_live_status s ON c.id = s.channel_id
   WHERE c.id = ? AND c.id != ? AND c.live_enabled = 1 AND s.status = 'live'
-    AND s.checked_at > ? AND s.checked_at <= ?`);
+    AND s.checked_at <= ?`);
 
 export function canSwitch(channelId: number) {
-  const now = Date.now();
-  return !!available.get(channelId, MANUAL_CHANNEL_ID, now - 60_000, now);
+  return !!available.get(channelId, MANUAL_CHANNEL_ID, Date.now());
+}
+
+const enabled = db.prepare('SELECT 1 FROM channels WHERE id = ? AND live_enabled = 1');
+const invalidate = db.prepare(
+  "DELETE FROM channel_live_status WHERE channel_id = ? AND status != 'checking'",
+);
+
+export function canCheckChannel(channelId: number) {
+  return channelId !== MANUAL_CHANNEL_ID && !!enabled.get(channelId);
+}
+
+// A missing result is already the discovery worker's highest priority.
+export function requestLiveCheck(channelId: number) {
+  immediate(() => {
+    invalidate.run(channelId);
+    pageHeartbeat.run(Date.now());
+  });
 }
 
 const list = db.prepare(`
@@ -56,11 +74,13 @@ export function liveChannels() {
   const now = Date.now();
   return list.all(now - 300_000, now, MANUAL_CHANNEL_ID).map((row) => ({
     ...row,
-    // Use the server clock and the same freshness boundary as canSwitch.
+    // Playback validates the cached broadcast; discovery skips live rows.
     pending:
       row.status === 'checking' ||
       row.status === 'unknown' ||
-      (row.checkedAt !== null && Number(row.checkedAt) <= now - 60_000),
+      (row.status !== 'live' &&
+        row.checkedAt !== null &&
+        Number(row.checkedAt) <= now - LIVE_RECHECK_MS),
   }));
 }
 

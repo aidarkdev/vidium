@@ -68,7 +68,7 @@ async function mountAdmin(page, state = adminState()) {
 }
 
 function liveLabels(lang) {
-  const keys = `title choose play stop fullscreen exit unknown
+  const keys = `title choose play stop fullscreen exit unknown check checkFailed checkLimited
     error current checked failed empty blocked stopped starting playing waiting
     reconnecting ended interrupted unavailable limited switchFailed retryChannel mode noHls hlsFailed`;
   return Object.fromEntries(keys.split(/\s+/).map((key) => [key, translate(lang, `live.${key}`)]));
@@ -124,7 +124,7 @@ for (const lang of ['en', 'ru']) {
         '',
       ]);
       assert.equal(await page.locator('.live-page b').count(), 0);
-      assert.equal(await page.locator('li button').textContent(), labels.play);
+      assert.equal(await page.locator('[data-action="switch"]').textContent(), labels.play);
       assert.ok(await page.locator('[data-action="toggle"]').isDisabled());
       await page.evaluate(() => {
         window.player = document.querySelector('.live-player');
@@ -215,7 +215,8 @@ browserTest(
     const row = page.locator('.live-page li');
     const spinner = row.locator('[aria-busy="true"]');
     assert.equal(await spinner.textContent(), '');
-    assert.equal(await row.locator('button').count(), 0);
+    assert.equal(await row.locator('[data-action="switch"]').count(), 0);
+    assert.ok(await row.locator('[data-action="check"]').isDisabled());
     const checked = await row.locator('small').textContent();
     assert.ok(checked.includes(labels.checked));
     assert.deepEqual(await page.evaluate(() => window.calls[0]), [
@@ -226,13 +227,13 @@ browserTest(
       window.rows[0].status = 'checking';
     });
     await page.clock.runFor(3100);
-    assert.equal(await row.locator('button').count(), 0);
+    assert.equal(await row.locator('[data-action="switch"]').count(), 0);
     assert.equal(await row.locator('small').textContent(), checked);
     await page.evaluate(() => {
       Object.assign(window.rows[0], { status: 'live', pending: false, checkedAt: Date.now() });
     });
     await page.clock.runFor(3000);
-    assert.ok(await row.locator('button').isEnabled());
+    assert.ok(await row.locator('[data-action="switch"]').isEnabled());
     assert.equal(await row.locator('.live-status').textContent(), '');
     await page.clock.runFor(7000);
     const requests = await page.evaluate(() => window.calls.map(([url]) => url));
@@ -249,13 +250,61 @@ browserTest(
       window.visibility(false);
     });
     await spinner.waitFor({ state: 'attached' });
-    assert.equal(await row.locator('button').count(), 0);
+    assert.equal(await row.locator('[data-action="switch"]').count(), 0);
     await page.evaluate(() => window.visibility(true));
     const count = await page.evaluate(() => window.calls.length);
     await page.clock.runFor(16000);
     assert.equal(await page.evaluate(() => window.calls.length), count);
   },
 );
+
+browserTest('manual live check updates one channel and leaves the player alone', async (page) => {
+  const labels = liveLabels('ru');
+  const channels = [
+    { id: 2, name: 'Новости', status: 'live', title: 'Эфир', checkedAt: 100000 },
+    { id: 3, name: 'Спорт', status: 'offline', checkedAt: 100000 },
+  ];
+  await page.clock.install();
+  await page.evaluate((channels) => {
+    window.rows = channels;
+    window.posts = [];
+    window.fetch = async (url, options) => {
+      if (options.method === 'POST' && !url.endsWith('/heartbeat'))
+        window.posts.push([url, JSON.parse(options.body)]);
+      if (url.endsWith('/check')) {
+        if (window.posts.length > 1) return new Response(null, { status: 429 });
+        window.rows[0] = { id: 2, name: 'Новости', status: 'unknown', pending: true };
+      }
+      return Response.json({ ok: true, channels: window.rows, status: 'idle', generation: 0 });
+    };
+  }, channels);
+  await mountRealPart(page, {
+    id: 'live-page',
+    partName: 'live-page',
+    state: { channels, labels },
+  });
+  const button = page.getByRole('button', { name: 'Проверить: Новости' });
+  await page.evaluate(() => {
+    window.second = document.querySelector('.live-page li:nth-child(2)');
+    window.video = document.querySelector('.live-player video');
+  });
+  await button.click();
+  await page.locator('.live-status[aria-busy="true"]').waitFor({ state: 'attached' });
+  assert.ok(await button.isDisabled());
+  assert.equal(await page.locator('.live-title').first().textContent(), 'Эфир');
+  await page.evaluate(() => {
+    Object.assign(window.rows[0], { status: 'offline', pending: false, checkedAt: Date.now() });
+  });
+  await page.clock.runFor(3100);
+  assert.ok(await button.isEnabled());
+  assert.equal(await page.locator('[data-action="switch"]').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.posts), [
+    ['/api/live/check', { channelId: 2 }],
+  ]);
+  assert.ok(await page.evaluate(() => window.video.isConnected && window.second.isConnected));
+  await button.click();
+  await page.getByText(labels.checkLimited).waitFor();
+});
 
 browserTest('live channel rows stay in place as availability and titles change', async (page) => {
   await page.addStyleTag({
@@ -316,7 +365,7 @@ browserTest('live channel keeps its last result during a check', async (page) =>
   await row.locator('[aria-busy="true"]').waitFor({ state: 'attached' });
   assert.equal(await row.locator('small').textContent(), checked);
   assert.ok((await row.textContent()).includes('Новости'));
-  assert.equal(await row.locator('button').count(), 0);
+  assert.equal(await row.locator('[data-action="switch"]').count(), 0);
   await page.evaluate(() => {
     Object.assign(window.rows[0], { status: 'offline', checkedAt: 200000 });
   });
@@ -324,7 +373,7 @@ browserTest('live channel keeps its last result during a check', async (page) =>
   await row.locator('[aria-busy="false"]').waitFor({ state: 'attached' });
   assert.equal(await row.locator('.live-status').textContent(), '');
   assert.equal(await row.locator('.live-status').getAttribute('aria-busy'), 'false');
-  assert.equal(await row.locator('button').count(), 0);
+  assert.equal(await row.locator('[data-action="switch"]').count(), 0);
 });
 
 browserTest(
@@ -348,7 +397,7 @@ browserTest(
     }, channels);
     await mountRealPart(page, { id, partName: id, state: { channels, labels } });
     await page.getByText(labels.choose).waitFor();
-    await page.locator('li button').click();
+    await page.locator('[data-action="switch"]').click();
     await page.getByText(labels.stop, { exact: true }).click();
     await page.evaluate(() => {
       window.source = { generation: 1, status: 'live', channelId: 2 };

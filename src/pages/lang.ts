@@ -34,6 +34,9 @@ const strings: Record<Lang, Record<string, string>> = {
     'live.error': 'Check failed',
     'live.current': 'Now broadcasting',
     'live.checked': 'Last checked',
+    'live.check': 'Check',
+    'live.checkFailed': 'Could not request a check. Please try again.',
+    'live.checkLimited': 'You can check the same channel once every 15 seconds.',
     'cinema.title': 'Cinema',
     'cinema.create': 'Add video',
     'cinema.create_hint':
@@ -257,6 +260,9 @@ const strings: Record<Lang, Record<string, string>> = {
     'live.error': 'Ошибка проверки',
     'live.current': 'Сейчас в эфире',
     'live.checked': 'Последняя проверка',
+    'live.check': 'Проверить',
+    'live.checkFailed': 'Не удалось запросить проверку. Попробуйте ещё раз.',
+    'live.checkLimited': 'Проверять один канал можно раз в 15 секунд.',
     'cinema.title': 'Кинозал',
     'cinema.create': 'Добавить видео',
     'cinema.create_hint':

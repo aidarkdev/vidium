@@ -122,7 +122,7 @@ test('logout closes the stream within 15s even when SQLite blocks the session ti
   assert.equal((await get(5, viewer.header)).status, 403);
 });
 
-test('only fresh eligible selections reach control; cooldown spans sessions and isolates users', async (t) => {
+test('cached live selections reach control regardless of age; cooldown spans sessions and isolates users', async (t) => {
   const calls = [];
   const { control } = liveServers({
     select(channelId, deadline) {
@@ -157,10 +157,10 @@ test('only fresh eligible selections reach control; cooldown spans sessions and 
     cache.run(id, state, now);
     await readJson(await select(), 409);
   }
-  cache.run(id, 'live', now - 60000);
+  cache.run(id, 'live', now + 1);
   await readJson(await select(), 409);
   assert.deepEqual(calls, []);
-  cache.run(id, 'live', now - 59999);
+  cache.run(id, 'live', now - 86400000);
   assert.deepEqual(await readJson(await select(), 200), { ok: true, generation: 42 });
   await readJson(await select(id, h.sessionCookie(user).header), 429);
   await readJson(await select(id, admin), 409);

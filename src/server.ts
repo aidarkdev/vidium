@@ -41,6 +41,7 @@ import {
 } from './handlers/api-feed.ts';
 import {
   handleLiveChannels,
+  handleLiveCheck,
   handleLiveHeartbeat,
   handleLiveSwitch,
   handleLiveStatus,
@@ -90,6 +91,7 @@ const routes: RouteConfig[] = [
   { method: 'get', path: '/live/hls/segment.m4s', handler: handleLiveStream },
   { method: 'get', path: '/api/live/status', handler: handleLiveStatus },
   { method: 'post', path: '/api/live/switch', handler: handleLiveSwitch },
+  { method: 'post', path: '/api/live/check', handler: handleLiveCheck },
   { method: 'get', path: '/cinema', handler: handleCinema },
   { method: 'get', path: '/cinema/v/:id', handler: handleCinemaPlayer },
   { method: 'get', path: '/cinema/media/:id', handler: handleCinemaMedia },

@@ -1,6 +1,13 @@
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
-import { canSwitch, liveChannels, liveStatus, recordLiveActivity } from '../catalog/live.ts';
-import { checkSwitchRateLimit } from '../lib/auth/ratelimit.ts';
+import {
+  canCheckChannel,
+  canSwitch,
+  liveChannels,
+  liveStatus,
+  recordLiveActivity,
+  requestLiveCheck,
+} from '../catalog/live.ts';
+import { checkLiveRefreshRateLimit, checkSwitchRateLimit } from '../lib/auth/ratelimit.ts';
 import { checkCsrf, json, readJsonObject, requireSessionApi } from '../lib/http.ts';
 
 export function handleLiveChannels(req: IncomingMessage, res: ServerResponse) {
@@ -61,19 +68,38 @@ export function handleLiveStream(req: IncomingMessage, res: ServerResponse) {
   res.end();
 }
 
-export async function handleLiveSwitch(req: IncomingMessage, res: ServerResponse) {
+async function readChannelCommand(req: IncomingMessage, res: ServerResponse) {
   const session = requireSessionApi(req, res);
   if (!session || !checkCsrf(req, res)) return;
   const data = await readJsonObject(req, res);
   if (!data) return;
   const { channelId } = data;
   if (Object.keys(data).length !== 1 || !positiveId(channelId) || channelId <= 1) {
-    return json(res, 400, { error: 'invalid request' });
+    json(res, 400, { error: 'invalid request' });
+    return;
   }
+  return { channelId, userId: session.userId };
+}
+
+export async function handleLiveCheck(req: IncomingMessage, res: ServerResponse) {
+  const command = await readChannelCommand(req, res);
+  if (!command) return;
+  const { channelId, userId } = command;
+  if (!canCheckChannel(channelId)) return json(res, 404, { error: 'unavailable' });
+  if (!checkLiveRefreshRateLimit(userId, channelId))
+    return json(res, 429, { error: 'rate_limited' });
+  requestLiveCheck(channelId);
+  json(res, 202, { ok: true });
+}
+
+export async function handleLiveSwitch(req: IncomingMessage, res: ServerResponse) {
+  const command = await readChannelCommand(req, res);
+  if (!command) return;
+  const { channelId, userId } = command;
   if (!canSwitch(channelId)) return json(res, 409, { error: 'unavailable' });
   const socketPath = process.env.LIVE_SOCKET;
   if (!socketPath) return json(res, 503, { error: 'unavailable' });
-  if (!checkSwitchRateLimit(session.userId)) return json(res, 429, { error: 'rate_limited' });
+  if (!checkSwitchRateLimit(userId)) return json(res, 429, { error: 'rate_limited' });
   const generation = await selectChannel(socketPath, channelId);
   if (generation === null) return json(res, 409, { error: 'unavailable' });
   if (!generation) return json(res, 503, { error: 'unavailable' });

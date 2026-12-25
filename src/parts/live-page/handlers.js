@@ -3,7 +3,7 @@ const MODE_KEY = 'vidium.live.playbackMode';
 function channelChanges(previous, rows) {
   const byId = new Map(previous.map((channel) => [channel.id, channel]));
   const channels = rows.map((row) => {
-    if (row.status !== 'checking') return row;
+    if (row.status !== 'checking' && !(row.status === 'unknown' && row.pending)) return row;
     const old = byId.get(row.id);
     if (!old || old.status === 'checking') return row;
     return {
@@ -87,7 +87,26 @@ async function refresh(part, heartbeat = true) {
     part.private.refreshTimer = setTimeout(() => refresh(part, false), 3000);
 }
 
+async function checkChannel(part, channelId) {
+  const checks = part.private.checks;
+  if (checks.has(channelId)) return;
+  const controller = new AbortController();
+  checks.set(channelId, controller);
+  part.set('checkError', null);
+  try {
+    await request('/api/live/check', controller.signal, post({ channelId }));
+    if (!controller.signal.aborted) await refresh(part, false);
+  } catch (error) {
+    if (!controller.signal.aborted)
+      part.set('checkError', error.cause === 429 ? 'checkLimited' : 'checkFailed');
+  } finally {
+    if (checks.get(channelId) === controller) checks.delete(channelId);
+  }
+}
+
 function stopCatalog(part) {
+  for (const controller of part.private.checks.values()) controller.abort();
+  part.private.checks.clear();
   clearInterval(part.private.timer);
   clearTimeout(part.private.refreshTimer);
   part.private.controller?.abort();
@@ -220,6 +239,7 @@ async function probe(part, url, signal) {
 
 export default {
   onMount(part) {
+    part.private.checks = new Map();
     part.private.generation = 0;
     const supported = !!part.refs.video.canPlayType('application/vnd.apple.mpegurl');
     let mode = 'mp4';
@@ -292,6 +312,9 @@ export default {
     'click [data-action="switch"]'(part, event) {
       select(part, Number(event.target.dataset.id));
     },
+    'click [data-action="check"]'(part, event) {
+      checkChannel(part, Number(event.target.dataset.channelId));
+    },
     'click [data-action="fullscreen"]'(part) {
       if (part.state.fullscreenAvailable) part.set('fullscreen', !document.fullscreenElement);
     },
@@ -325,6 +348,10 @@ export default {
     switchError(part, key) {
       part.refs.switchError.hidden = !key;
       part.refs.switchError.textContent = part.state.labels[key] || '';
+    },
+    checkError(part, key) {
+      part.refs.checkError.hidden = !key;
+      part.refs.checkError.textContent = part.state.labels[key] || '';
     },
     source(part, source, previous) {
       if (

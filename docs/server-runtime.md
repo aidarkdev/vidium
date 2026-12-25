@@ -243,6 +243,7 @@ Invalid fields return 400 `invalid request` unless noted below.
 | `feed/politics` | Session | **Exact** boolean `showPolitics` |
 | `live/heartbeat` | Session | **Exact** booleans `page` and `playing`; positive safe integer `generation` required only when playing |
 | `live/switch` | Session | **Exact** safe integer `channelId` > 1 |
+| `live/check` | Session | **Exact** safe integer `channelId` > 1 |
 | `channel` | Admin | Channel `url` (`invalid channel URL …`); optional strings `tags`, `displayName` default to empty when omitted or null |
 | `video` | Admin | Video `url` (`invalid YouTube video URL`) |
 | `channel/display-name`, `channel/tags` | Admin | Integer `channelId` > 1 and string `displayName` or `tags`, respectively |
@@ -294,9 +295,18 @@ Unix milliseconds). `current` is 1 only for the shared channel when `live_state`
 is live and `worker_fresh_until` is in the future, otherwise 0. Discovery
 status alone does not imply a shared broadcast. Reading the list never refreshes activity.
 
+`POST /api/live/check` requires a session and the standard Origin guard. It
+refreshes page activity and clears the selected channel's cached result,
+including `live`, so the existing worker can check it. An in-progress check
+continues. The response is 202 `{ok:true}`, 404 for a missing or disabled
+channel, or 429 within 15 seconds per user and channel. This limit is separate
+from switching. The browser polls the list while the result is pending.
+Playback continues during the check; new selections of that channel wait
+for its result.
+
 The initial page and each list response include a boolean `pending` per
-channel. The server marks unknown results, checks in progress and results
-at least 60 seconds old. On visible entry or return the page sends its
+channel. The server marks unknown results, checks in progress and `offline`
+or `error` results at least five minutes old. On visible entry or return the page sends its
 heartbeat immediately, before requesting the list. Pending rows show a
 check in progress and disable switching until confirmed. While any result
 is pending the visible page rereads the list every three seconds without
@@ -306,7 +316,11 @@ once the results are fresh. Hiding the tab cancels both schedules.
 The queue worker polls `catalog/live-discovery.ts` on startup and every two
 seconds. A single sweep checks channels sequentially while page activity is
 less than 60 seconds old. Discovery creates no queue rows. It selects unchecked
-channels first, then the oldest result at least 60 seconds old. The dedicated
+channels first, then the oldest `offline` or `error` result at least five
+minutes old. It skips cached `live` rows regardless of age. Starting a new
+source validates the stored video ID. A confirmed end returns the channel to
+the offline schedule. Until then a previous broadcast may remain listed
+even if the channel has begun a different one. The dedicated
 `discovery` executor holds its slot for the
 flat `/streams` listing and optional confirmation of active candidates, each
 bounded by the metadata timeout. Before confirmation it checks activity and
@@ -491,7 +505,7 @@ Only fixed failure categories and generations are logged. See the
 All routes require a session. `POST /api/live/switch` uses the standard Origin
 guard and takes `{"channelId":2}`. Both the HTTP server and the worker inside
 its selection transaction require an enabled channel with a live discovery
-result less than 60 seconds old (409 otherwise). The HTTP process permits
+result with a non-future timestamp and no age limit (409 otherwise). The HTTP process permits
 one eligible command per user across sessions every 15 seconds (429). This
 in-memory limit resets on HTTP restart. Only this route connects to
 `LIVE_SOCKET`. Missing configuration or transport failure gives 503. Commands

@@ -658,6 +658,27 @@ esac
   );
 });
 
+test('opening a day-old live result checks its ID and marks a confirmed end offline', async (t) => {
+  t.after(() => db.prepare('DELETE FROM channel_live_status WHERE channel_id=?').run(a));
+  db.prepare(`INSERT OR REPLACE INTO channel_live_status
+    (channel_id,status,check_started_at,checked_at,youtube_id) VALUES (?,'live',1,?,'livevideo01')`).run(
+    a,
+    Date.now() - 86400000,
+  );
+  const { worker, runs } = fixture(t, async (_url, _limit, _signal, id) => {
+    assert.equal(id, 'livevideo01');
+    return null;
+  });
+  assert.ok(worker.select(a, Date.now() + 5000));
+  await worker.done;
+  assert.equal(state().status, 'ended');
+  assert.equal(runs.length, 0);
+  assert.equal(
+    db.prepare('SELECT status FROM channel_live_status WHERE channel_id=?').get(a).status,
+    'offline',
+  );
+});
+
 test('confirmed end preserves a newer broadcast in the same channel', async (t) => {
   t.after(() => db.prepare('DELETE FROM channel_live_status WHERE channel_id=?').run(a));
   const cache = db.prepare(`INSERT OR REPLACE INTO channel_live_status
