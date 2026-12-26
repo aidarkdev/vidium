@@ -3,6 +3,13 @@ import { MANUAL_CHANNEL_ID } from './manual-channel.ts';
 
 export const LIVE_RECHECK_MS = 5 * 60_000;
 
+// Keep the list's pending flag and the worker's claim in sync.
+export const liveCheckDue = `s.checked_at <= ? AND (
+  s.status IN ('offline','error') OR (s.status = 'live' AND NOT EXISTS (
+    SELECT 1 FROM live_state WHERE channel_id = c.id
+      AND status IN ('starting','live','reconnecting') AND worker_fresh_until > ?
+  )))`;
+
 const pageHeartbeat = db.prepare('UPDATE live_state SET page_active_at = ? WHERE id = 1');
 const active = `status IN ('starting','live','reconnecting') AND worker_fresh_until > ?
   AND EXISTS (SELECT 1 FROM channels WHERE id = channel_id AND live_enabled = 1)`;
@@ -62,7 +69,7 @@ const list = db.prepare(`
   SELECT c.id, COALESCE(NULLIF(c.display_name,''), c.name) AS name,
          CASE WHEN s.status = 'checking' AND s.check_started_at <= ? THEN 'error'
               ELSE COALESCE(s.status, 'unknown') END AS status,
-         s.checked_at AS checkedAt, s.title,
+         s.checked_at AS checkedAt, s.title, (${liveCheckDue}) AS due,
          EXISTS (SELECT 1 FROM live_state WHERE channel_id = c.id
                  AND status = 'live' AND worker_fresh_until > ?) AS current
   FROM channels c LEFT JOIN channel_live_status s ON s.channel_id = c.id
@@ -72,16 +79,12 @@ const list = db.prepare(`
 export function liveChannels() {
   // Two bounded metadata calls plus cleanup. A dead worker may never restart.
   const now = Date.now();
-  return list.all(now - 300_000, now, MANUAL_CHANNEL_ID).map((row) => ({
-    ...row,
-    // Playback validates the cached broadcast; discovery skips live rows.
-    pending:
-      row.status === 'checking' ||
-      row.status === 'unknown' ||
-      (row.status !== 'live' &&
-        row.checkedAt !== null &&
-        Number(row.checkedAt) <= now - LIVE_RECHECK_MS),
-  }));
+  return list
+    .all(now - 300_000, now - LIVE_RECHECK_MS, now, now, MANUAL_CHANNEL_ID)
+    .map(({ due, ...row }) => ({
+      ...row,
+      pending: row.status === 'checking' || row.status === 'unknown' || !!due,
+    }));
 }
 
 const settings = db.prepare(`

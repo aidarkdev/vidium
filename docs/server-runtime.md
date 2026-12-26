@@ -305,8 +305,8 @@ Playback continues during the check; new selections of that channel wait
 for its result.
 
 The initial page and each list response include a boolean `pending` per
-channel. The server marks unknown results, checks in progress and `offline`
-or `error` results at least five minutes old. On visible entry or return the page sends its
+channel. The server marks unknown results, checks in progress and results
+due for discovery (see below). On visible entry or return the page sends its
 heartbeat immediately, before requesting the list. Pending rows show a
 check in progress and disable switching until confirmed. While any result
 is pending the visible page rereads the list every three seconds without
@@ -316,11 +316,11 @@ once the results are fresh. Hiding the tab cancels both schedules.
 The queue worker polls `catalog/live-discovery.ts` on startup and every two
 seconds. A single sweep checks channels sequentially while page activity is
 less than 60 seconds old. Discovery creates no queue rows. It selects unchecked
-channels first, then the oldest `offline` or `error` result at least five
-minutes old. It skips cached `live` rows regardless of age. Starting a new
-source validates the stored video ID. A confirmed end returns the channel to
-the offline schedule. Until then a previous broadcast may remain listed
-even if the channel has begun a different one. The dedicated
+channels first, then the oldest `offline`, `error` or `live` result at least
+five minutes old. It skips a cached `live` result while the shared player
+is `starting`, `live` or `reconnecting` on that channel and `worker_fresh_until`
+is in the future. Starting a new source validates the stored video ID.
+A confirmed end returns the channel to the offline schedule. The dedicated
 `discovery` executor holds its slot for the
 flat `/streams` listing and optional confirmation of active candidates, each
 bounded by the metadata timeout. Before confirmation it checks activity and
