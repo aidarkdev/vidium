@@ -172,18 +172,53 @@ test('manual discovery targets one enabled channel and coalesces requests withou
   });
 });
 
-test('live stays selectable without another background check', async (t) => {
+test('cached live expires at five minutes and a finished broadcast goes offline', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   enable('news');
   recordLiveActivity(true, false);
   await startLiveCheck(async () => ({ youtubeId: 'secret00001', title: 'News' }));
-  const [cached] = liveChannels();
-  now += 7 * 86400000;
+  now += 299999;
   recordLiveActivity(true, false);
+  assert.equal(liveChannels()[0].pending, false);
   assert.equal(startLiveCheck(assert.fail), undefined);
-  assert.equal(cached.pending, false);
-  assert.deepEqual(liveChannels(), [cached]);
+  now++;
+  assert.equal(liveChannels()[0].pending, true);
+  await startLiveCheck(async () => null);
+  assert.equal(liveChannels()[0].status, 'offline');
+  assert.equal(liveChannels()[0].pending, false);
+});
+
+test('only the active player channel skips live rechecks until worker expiry', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const a = enable('news');
+  const b = enable('other');
+  recordLiveActivity(true, false);
+  await startLiveCheck(async () => ({ youtubeId: 'secret00001', title: 'News' }));
+  await startLiveCheck(async () => ({ youtubeId: 'secret00002', title: 'Other' }));
+  now += 300000;
+  recordLiveActivity(true, false);
+  for (const status of ['starting', 'live', 'reconnecting']) {
+    db.prepare('UPDATE live_state SET channel_id=?, status=?, worker_fresh_until=?').run(
+      a.id,
+      status,
+      now + 1,
+    );
+    assert.equal(liveChannels().find((row) => row.id === a.id).pending, false);
+    if (status === 'starting') {
+      await startLiveCheck(async (url) => {
+        assert.equal(url, b.url);
+        return null;
+      });
+      assert.equal(liveChannels().find((row) => row.id === b.id).status, 'offline');
+    }
+    assert.equal(startLiveCheck(assert.fail), undefined);
+  }
+  now++;
+  assert.equal(liveChannels().find((row) => row.id === a.id).pending, true);
+  await startLiveCheck(async () => ({ youtubeId: 'secret00003', title: 'New broadcast' }));
+  assert.equal(liveChannels().find((row) => row.id === a.id).title, 'New broadcast');
 });
 
 test('opening live with expired results triggers one shared check on the first visible heartbeat', async (t) => {
